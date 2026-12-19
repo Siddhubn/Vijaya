@@ -114,6 +114,36 @@ impl Store {
         )?;
         Ok(())
     }
+    pub fn attach_image(&self, conversation: &str, url: &str) -> Result<()> {
+        self.conn.execute("UPDATE messages SET attachments_json=?1 WHERE rowid=(SELECT MAX(rowid) FROM messages WHERE conversation_id=?2)", params![serde_json::json!([url]).to_string(),conversation])?;
+        Ok(())
+    }
+    pub fn message_payloads(&self, conversation: &str) -> Result<Vec<serde_json::Value>> {
+        let mut stmt=self.conn.prepare("SELECT role,content,attachments_json FROM messages WHERE conversation_id=?1 ORDER BY rowid")?;
+        let rows = stmt.query_map([conversation], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?;
+        let mut result = Vec::new();
+        for row in rows {
+            let (role, content, attachments) = row?;
+            let images: Vec<String> = serde_json::from_str(&attachments).unwrap_or_default();
+            let body = if images.is_empty() {
+                serde_json::json!(content)
+            } else {
+                let mut parts = vec![serde_json::json!({"type":"text","text":content})];
+                for url in images {
+                    parts.push(serde_json::json!({"type":"image_url","image_url":{"url":url}}));
+                }
+                serde_json::json!(parts)
+            };
+            result.push(serde_json::json!({"role":role,"content":body}));
+        }
+        Ok(result)
+    }
     pub fn delete_conversation(&self, id: &str, confirmed: bool) -> Result<()> {
         anyhow::ensure!(confirmed, "Confirmation required");
         self.conn

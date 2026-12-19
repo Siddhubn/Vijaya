@@ -20,6 +20,7 @@ function App(){
  const [page,setPage]=useState<Page>('Overview'),[dash,setDash]=useState<Dashboard|null>(null);
  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
  const [path,setPath]=useState(''),[prompt,setPrompt]=useState(''),[model,setModel]=useState(''),[cid,setCid]=useState<string|null>(null);
+ const [image,setImage]=useState('');
  const [messages,setMessages]=useState<Message[]>([]),[knowledge,setKnowledge]=useState(false);
  const [settings,setSettings]=useState<Settings|null>(null),[doctor,setDoctor]=useState<unknown>(null);
  const [catalog,setCatalog]=useState<Catalog[]>([]),[query,setQuery]=useState(''),[sources,setSources]=useState<unknown[]>([]);
@@ -36,7 +37,7 @@ function App(){
  },[]);
  function navigate(p:Page){setPage(p);setError('');setNotice('');setPath('');if(p==='Settings')void task(async()=>setSettings(await call<Settings>('settings')));if(p==='Diagnostics')void task(async()=>setDoctor(await call('doctor')));}
  async function openConversation(id:string){await task(async()=>{const r=await call<{messages:Message[];conversation:Conversation}>('conversation',{id});setCid(id);setMessages(r.messages);setPage('Chat')})}
- async function send(){if(!prompt.trim()||!model)return;const text=prompt;setPrompt('');setMessages(m=>[...m,{role:'user',content:text}]);await task(async()=>{const r=await call<{id:string;content:string}>('chat',{model,prompt:text,conversation_id:cid,knowledge});setCid(r.id);setMessages(m=>m.at(-1)?.role==='assistant'?m:[...m,{role:'assistant',content:r.content}]);await refresh()})}
+ async function send(){if(!prompt.trim()||!model)return;const text=prompt;const attachment=image;setImage('');setPrompt('');setMessages(m=>[...m,{role:'user',content:text}]);await task(async()=>{const r=await call<{id:string;content:string}>('chat',{model,prompt:text,conversation_id:cid,knowledge,image:attachment||undefined});setCid(r.id);setMessages(m=>m.at(-1)?.role==='assistant'?m:[...m,{role:'assistant',content:r.content}]);await refresh()})}
  const h=dash?.hardware;
  return <div className="shell">
   <aside><div className="brand"><div className="mark">V</div><div><strong>Vijaya</strong><small>PORTABLE LOCAL AI</small></div></div>
@@ -56,6 +57,8 @@ function App(){
    {page==='Hardware'&&<section><h3>Host capability profile</h3><p>Detected on this computer. Backend availability depends on the installed runtime.</p><div className="details">{[['Operating system',h?.os+' / '+h?.architecture],['CPU',h?.cpu.model],['Threads',h?.cpu.threads],['Memory',h&&gb(h.memory.total_bytes)],['Available memory',h&&gb(h.memory.available_bytes)],['GPUs',h?.gpus.map(g=>g.vendor+' '+g.model).join(', ')||'None detected'],['Capability tier',h?.tier],['Filesystem',h?.storage.filesystem],['Portable root',dash?.root]].map(([k,v])=><div key={String(k)}><span>{k}</span><strong>{v}</strong></div>)}</div></section>}
    {page==='Chat'&&<section className="chat"><div className="item"><label>Model <select value={model} onChange={e=>setModel(e.target.value)}><option value="">Select a model</option>{dash?.models.map(m=><option key={m.id} value={m.id}>{m.name}</option>)}</select></label><button onClick={()=>{setCid(null);setMessages([])}} disabled={busy}>New chat</button></div>
     <div className="messages">{!messages.length&&<p>Choose a model and ask a question to begin.</p>}{messages.map((m,i)=><div className={'message '+m.role} key={i}><div className="eyebrow">{m.role}</div><div>{m.content}</div></div>)}</div>
+    <label>Attach PNG or JPEG for a configured vision model <input type="file" accept="image/png,image/jpeg" onChange={e=>{const f=e.target.files?.[0];if(!f)return;if(f.size>4_000_000){setError('Image exceeds 4 MB');return}const reader=new FileReader();reader.onload=()=>setImage(String(reader.result));reader.readAsDataURL(f)}}/></label>
+    {image&&<button onClick={()=>setImage('')}>Remove attachment</button>}
     <label className="check"><input type="checkbox" checked={knowledge} onChange={e=>setKnowledge(e.target.checked)}/> Include local knowledge</label>
     <textarea aria-label="Message" placeholder="Ask Vijaya…" value={prompt} onChange={e=>setPrompt(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();if(!busy)void send()}}}/>
     <div className="actions"><button className="primary" disabled={busy||!model||!prompt.trim()} onClick={()=>void send()}>Send message</button><button onClick={()=>void task(async()=>{await call('stop');setNotice('Runtime stopped.')})}>Stop runtime</button></div></section>}

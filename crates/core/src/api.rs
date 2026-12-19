@@ -3,7 +3,7 @@ use crate::{
     hardware, rag, registry,
     runtime::{error_response, Runtime},
     storage::PortableRoot,
-    store::{Message, Store},
+    store::Store,
 };
 use anyhow::Result;
 use axum::{
@@ -84,7 +84,7 @@ pub fn router(app: App) -> Router {
         .route("/v1/doctor", get(doctor))
         .route("/v1/runtime", get(runtime_status).delete(stop))
         .route("/v1/knowledge/search", post(search))
-        .layer(DefaultBodyLimit::max(4 * 1024 * 1024))
+        .layer(DefaultBodyLimit::max(8 * 1024 * 1024))
         .layer(middleware::from_fn_with_state(app.clone(), auth))
         .with_state(app)
 }
@@ -120,7 +120,7 @@ async fn recommend(State(a): State<App>, Json(_): Json<Value>) -> ApiResult {
 #[derive(Deserialize)]
 struct Chat {
     model: String,
-    messages: Vec<Message>,
+    messages: Vec<Value>,
     #[serde(default)]
     stream: bool,
     temperature: Option<f32>,
@@ -128,12 +128,48 @@ struct Chat {
     max_tokens: Option<u32>,
     stop: Option<Value>,
 }
+pub fn valid_message(message: &Value, model: &str) -> bool {
+    let role = message["role"].as_str().unwrap_or("");
+    if !["system", "user", "assistant"].contains(&role) {
+        return false;
+    }
+    if message["content"].is_string() {
+        return true;
+    }
+    if role != "user"
+        || std::env::var("VIJAYA_VISION_MODEL").ok().as_deref() != Some(model)
+        || std::env::var_os("VIJAYA_MMPROJ").is_none()
+    {
+        return false;
+    }
+    let Some(parts) = message["content"].as_array() else {
+        return false;
+    };
+    if parts.is_empty() || parts.len() > 8 {
+        return false;
+    }
+    parts.iter().all(|part| match part["type"].as_str() {
+        Some("text") => part["text"].is_string(),
+        Some("image_url") => {
+            use base64::Engine;
+            let url = part["image_url"]["url"].as_str().unwrap_or("");
+            let (prefix, encoded) = url.split_once(",").unwrap_or(("", ""));
+            if encoded.len() > 6_000_000 {
+                return false;
+            }
+            let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(encoded) else {
+                return false;
+            };
+            (prefix == "data:image/png;base64" && bytes.starts_with(b"\x89PNG\r\n\x1a\n"))
+                || (prefix == "data:image/jpeg;base64" && bytes.starts_with(&[0xff, 0xd8, 0xff]))
+        }
+        _ => false,
+    })
+}
 async fn chat(State(a): State<App>, Json(c): Json<Chat>) -> Response {
     if c.messages.is_empty()
         || c.messages.len() > 256
-        || c.messages
-            .iter()
-            .any(|m| !["system", "user", "assistant"].contains(&m.role.as_str()))
+        || c.messages.iter().any(|m| !valid_message(m, &c.model))
         || c.temperature.is_some_and(|v| !(0.0..=2.0).contains(&v))
         || c.top_p.is_some_and(|v| !(0.0..=1.0).contains(&v))
         || c.max_tokens.is_some_and(|v| v == 0 || v > 32768)
