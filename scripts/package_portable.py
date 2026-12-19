@@ -13,7 +13,7 @@ import urllib.request
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-CATALOG = json.loads((ROOT / "catalog/llama-runtime.json").read_text())
+CATALOG = json.loads((ROOT / "catalog/llama-runtime.json").read_text(encoding="utf-8"))
 
 
 def digest(path):
@@ -116,10 +116,10 @@ def main():
             shutil.copytree(args.notices, stage / "third_party" / "dependencies")
         shutil.copy2(ROOT / "README.md", stage / "README.md")
         files = {p.relative_to(stage).as_posix(): digest(p) for p in sorted(stage.rglob("*")) if p.is_file()}
-        version = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["package"]["version"]
+        version = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]["version"]
         manifest = {"product": "Vijaya", "version": version, "platform": args.platform,
                     "runtime_version": CATALOG["version"], "files": files}
-        (stage / "release-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+        (stage / "release-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         shutil.move(str(stage), args.output)
     print(args.output.resolve())
 
