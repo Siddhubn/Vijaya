@@ -12,6 +12,13 @@ pub struct Config {
     pub api: ApiConfig,
     pub privacy: PrivacyConfig,
     pub rag: RagConfig,
+    pub vision: VisionConfig,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct VisionConfig {
+    pub model_id: Option<String>,
+    pub projector: Option<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -72,6 +79,7 @@ impl Default for Config {
             api: Default::default(),
             privacy: Default::default(),
             rag: Default::default(),
+            vision: Default::default(),
         }
     }
 }

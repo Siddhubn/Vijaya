@@ -10,6 +10,7 @@ use uuid::Uuid;
 #[derive(Debug, Clone)]
 pub struct PortableRoot {
     pub path: PathBuf,
+    identity: String,
 }
 impl PortableRoot {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
@@ -42,7 +43,26 @@ impl PortableRoot {
         if !id.exists() {
             atomic_write(&id, Uuid::new_v4().to_string().as_bytes())?;
         }
-        Ok(Self { path })
+        Self::existing(&path)
+    }
+    /// Open an already mounted installation without creating anything.
+    pub fn existing(path: &Path) -> Result<Self> {
+        let identity = fs::read_to_string(path.join("state/device-id"))
+            .context("Portable storage is disconnected")?;
+        anyhow::ensure!(!identity.trim().is_empty(), "Invalid portable identity");
+        Ok(Self {
+            path: path.to_path_buf(),
+            identity,
+        })
+    }
+    pub fn validate_identity(&self) -> Result<()> {
+        let current = fs::read_to_string(self.path.join("state/device-id"))
+            .context("Portable storage is disconnected")?;
+        anyhow::ensure!(
+            current == self.identity,
+            "A different portable drive is connected"
+        );
+        Ok(())
     }
     pub fn discover(explicit: Option<PathBuf>) -> Result<Self> {
         if let Some(p) = explicit.or_else(|| std::env::var_os("VIJAYA_ROOT").map(PathBuf::from)) {
@@ -57,6 +77,7 @@ impl PortableRoot {
         Self::open(root)
     }
     pub fn resolve(&self, relative: &str) -> Result<PathBuf> {
+        self.validate_identity()?;
         let p = Path::new(relative);
         anyhow::ensure!(
             !p.is_absolute()
@@ -80,6 +101,7 @@ impl PortableRoot {
     }
     /// Hold a shared lease while any application process uses portable state.
     pub fn session_lock(&self) -> Result<File> {
+        self.validate_identity()?;
         let file = OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -92,6 +114,7 @@ impl PortableRoot {
         Ok(file)
     }
     pub fn exclusive_lock(&self) -> Result<File> {
+        self.validate_identity()?;
         let file = OpenOptions::new()
             .create(true)
             .truncate(false)

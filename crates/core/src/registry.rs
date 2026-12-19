@@ -192,6 +192,19 @@ pub fn get(store: &Store, id: &str) -> Result<Model> {
         .find(|m| m.id == id)
         .context("Model not found")
 }
+pub fn rename(root: &PortableRoot, id: &str, name: &str) -> Result<()> {
+    anyhow::ensure!(
+        !name.trim().is_empty() && name.len() <= 200,
+        "Invalid model alias"
+    );
+    let store = Store::open(root)?;
+    let n = store.conn.execute(
+        "UPDATE models SET display_name=?1 WHERE id=(SELECT model_id FROM model_variants WHERE id=?2)",
+        params![name.trim(), id],
+    )?;
+    anyhow::ensure!(n == 1, "Model not found");
+    Ok(())
+}
 pub fn import(root: &PortableRoot, source: &Path, expected: Option<&str>) -> Result<Model> {
     let meta = inspect(source)?;
     let size = source.metadata()?.len();
@@ -316,6 +329,66 @@ pub struct Recommendation {
     pub reason: String,
     pub estimated_bytes: u64,
 }
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum Task {
+    #[default]
+    General,
+    Coding,
+    Vision,
+    Documents,
+    Fast,
+}
+/// Rank compatible models using task hints and measurements from this host.
+pub fn recommend_for(
+    root: &PortableRoot,
+    models: &[Model],
+    h: &crate::hardware::HardwareProfile,
+    store: &Store,
+    task: Task,
+) -> Result<Vec<Recommendation>> {
+    let mut ranked = recommend(models, h);
+    for rec in &mut ranked {
+        if !rec.compatible {
+            continue;
+        }
+        let model = models
+            .iter()
+            .find(|m| m.id == rec.id)
+            .context("Model missing")?;
+        let name = format!("{} {}", model.name, model.metadata.architecture).to_lowercase();
+        let hint = match task {
+            Task::Coding => name.contains("coder") || name.contains("code"),
+            Task::Vision => crate::vision::projector(root, &model.id)
+                .ok()
+                .flatten()
+                .is_some(),
+            Task::Documents => name.contains("instruct") || name.contains("it"),
+            Task::Fast => false,
+            Task::General => name.contains("instruct") || name.contains("-it"),
+        };
+        if hint {
+            rec.score += 0.2;
+            rec.reason.push_str("; matches task preference");
+        }
+        let latest: Option<String> = store.conn.query_row(
+            "SELECT result_json FROM benchmarks WHERE host_id=?1 AND variant_id=?2 ORDER BY created_at DESC LIMIT 1",
+            params![h.fingerprint, model.id], |r| r.get(0)
+        ).optional()?;
+        if let Some(rate) = latest
+            .and_then(|v| serde_json::from_str::<serde_json::Value>(&v).ok())
+            .and_then(|v| v["tokens_per_second"].as_f64())
+            .filter(|n| n.is_finite() && *n > 0.0)
+        {
+            let weight = if matches!(task, Task::Fast) { 0.4 } else { 0.1 };
+            rec.score += weight * rate / (rate + 20.0);
+            rec.reason
+                .push_str(&format!("; measured {rate:.1} tokens/s"));
+        }
+    }
+    ranked.sort_by(|a, b| b.score.total_cmp(&a.score));
+    Ok(ranked)
+}
 pub fn recommend(models: &[Model], h: &crate::hardware::HardwareProfile) -> Vec<Recommendation> {
     let budget = h
         .memory
@@ -352,12 +425,36 @@ pub fn recommend(models: &[Model], h: &crate::hardware::HardwareProfile) -> Vec<
     out
 }
 
-// Online access is limited to publisher repositories explicitly listed here.
-pub const CATALOG: &[&str] = &[
-    "Qwen/Qwen2.5-0.5B-Instruct-GGUF",
-    "Qwen/Qwen2.5-1.5B-Instruct-GGUF",
-    "Qwen/Qwen2.5-3B-Instruct-GGUF",
-];
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CatalogEntry {
+    pub repository: String,
+    pub provider: String,
+    pub license: String,
+    pub capabilities: Vec<String>,
+}
+fn catalog(root: &PortableRoot) -> Result<Vec<CatalogEntry>> {
+    let override_path = root.path.join("config/model-catalog.json");
+    let text = if override_path.exists() {
+        fs::read_to_string(override_path)?
+    } else {
+        include_str!("../../../catalog/models.json").to_owned()
+    };
+    let entries: Vec<CatalogEntry> = serde_json::from_str(&text)?;
+    anyhow::ensure!(entries.len() <= 100, "Catalog too large");
+    for entry in &entries {
+        let parts: Vec<_> = entry.repository.split('/').collect();
+        anyhow::ensure!(
+            parts.len() == 2
+                && parts.iter().all(|p| !p.is_empty()
+                    && *p != "."
+                    && *p != ".."
+                    && p.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))),
+            "Invalid catalog repository"
+        );
+    }
+    Ok(entries)
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CatalogFile {
     pub repository: String,
@@ -365,6 +462,12 @@ pub struct CatalogFile {
     pub size_bytes: u64,
     pub sha256: String,
     pub url: String,
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub license: String,
+    #[serde(default)]
+    pub capabilities: Vec<String>,
 }
 pub fn discover_catalog(root: &PortableRoot) -> Result<Vec<CatalogFile>> {
     anyhow::ensure!(
@@ -372,7 +475,8 @@ pub fn discover_catalog(root: &PortableRoot) -> Result<Vec<CatalogFile>> {
         "Online catalog is disabled in config"
     );
     let mut files = Vec::new();
-    for repo in CATALOG {
+    for entry in catalog(root)? {
+        let repo = &entry.repository;
         let output = Command::new("curl")
             .args([
                 "--fail",
@@ -389,7 +493,11 @@ pub fn discover_catalog(root: &PortableRoot) -> Result<Vec<CatalogFile>> {
             let name = x["rfilename"].as_str().unwrap_or("");
             let sha = x["lfs"]["sha256"].as_str().unwrap_or("");
             if name.ends_with(".gguf")
-                && !name.contains('/')
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+                && !name.to_lowercase().contains("mmproj")
+                && !name.contains("-of-")
                 && sha.len() == 64
                 && sha.bytes().all(|b| b.is_ascii_hexdigit())
             {
@@ -399,6 +507,9 @@ pub fn discover_catalog(root: &PortableRoot) -> Result<Vec<CatalogFile>> {
                     size_bytes: x["size"].as_u64().unwrap_or(0),
                     sha256: sha.into(),
                     url: format!("https://huggingface.co/{repo}/resolve/main/{name}"),
+                    provider: entry.provider.clone(),
+                    license: entry.license.clone(),
+                    capabilities: entry.capabilities.clone(),
                 });
             }
         }
@@ -411,7 +522,9 @@ pub fn download(root: &PortableRoot, file: &CatalogFile) -> Result<Model> {
         "Downloads disabled"
     );
     anyhow::ensure!(
-        CATALOG.contains(&file.repository.as_str())
+        catalog(root)?
+            .iter()
+            .any(|entry| entry.repository == file.repository)
             && !file.filename.contains('/')
             && file.filename.ends_with(".gguf")
             && file.sha256.len() == 64
@@ -461,4 +574,19 @@ pub fn download(root: &PortableRoot, file: &CatalogFile) -> Result<Model> {
     })();
     let _ = fs::remove_file(tmp);
     result
+}
+/// Install a verified replacement while preserving the previous model and conversations.
+pub fn update_model(
+    root: &PortableRoot,
+    id: &str,
+    file: &CatalogFile,
+    activate_new: bool,
+) -> Result<Model> {
+    let old = get(&Store::open(root)?, id)?;
+    let new = download(root, file)?;
+    anyhow::ensure!(new.sha256 != old.sha256, "This model is already installed");
+    if activate_new {
+        activate(root, &new.id, true)?;
+    }
+    Ok(new)
 }

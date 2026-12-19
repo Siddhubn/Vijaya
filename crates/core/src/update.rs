@@ -65,6 +65,9 @@ fn curl(url: &str, output: Option<&Path>) -> Result<Vec<u8>> {
     Ok(out.stdout)
 }
 pub fn check(root: &PortableRoot) -> Result<Option<Release>> {
+    release(root, true)
+}
+fn release(root: &PortableRoot, newer_only: bool) -> Result<Option<Release>> {
     anyhow::ensure!(
         Config::load(&root.path)?.network.updates_enabled,
         "Enable updates in settings first"
@@ -77,7 +80,8 @@ pub fn check(root: &PortableRoot) -> Result<Option<Release>> {
     let data: serde_json::Value = serde_json::from_slice(&body)?;
     let tag = data["tag_name"].as_str().context("Missing release tag")?;
     let remote = version(tag)?;
-    if remote <= version(env!("CARGO_PKG_VERSION"))? {
+    let current = version(env!("CARGO_PKG_VERSION"))?;
+    if remote < current || (newer_only && remote == current) {
         return Ok(None);
     }
     let name = format!("Vijaya-v{remote}-{p}.zip");
@@ -106,6 +110,13 @@ pub fn check(root: &PortableRoot) -> Result<Option<Release>> {
         sha256: sha.into(),
         platform: p.into(),
     }))
+}
+fn installed_runtime(root: &Path) -> String {
+    fs::read_to_string(root.join("state/installed-runtime-version")).unwrap_or_else(|_| {
+        let catalog: serde_json::Value =
+            serde_json::from_str(include_str!("../../../catalog/llama-runtime.json")).unwrap();
+        catalog["version"].as_str().unwrap_or("unknown").to_owned()
+    })
 }
 fn safe_relative(name: &str) -> bool {
     !name.is_empty()
@@ -273,6 +284,10 @@ pub fn stage(root: &PortableRoot) -> Result<Option<Release>> {
         .open(base.join("lock"))?;
     lock.try_lock()
         .map_err(|_| anyhow::anyhow!("Update operation already running"))?;
+    anyhow::ensure!(
+        !base.join("pending").exists(),
+        "An update is already pending"
+    );
     let archive = base.join("download.zip");
     let temp = base.join("unpacked");
     if temp.exists() {
@@ -293,13 +308,83 @@ pub fn stage(root: &PortableRoot) -> Result<Option<Release>> {
     let _ = fs::remove_file(archive);
     Ok(Some(release))
 }
+/// Stage just the runtime from an official portable release, retaining the installed app.
+pub fn stage_runtime(root: &PortableRoot) -> Result<Option<String>> {
+    let Some(release) = release(root, false)? else {
+        return Ok(None);
+    };
+    let base = root.path.join("state/updates");
+    fs::create_dir_all(&base)?;
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(base.join("lock"))?;
+    lock.try_lock()
+        .map_err(|_| anyhow::anyhow!("Update operation already running"))?;
+    anyhow::ensure!(
+        !base.join("pending").exists(),
+        "An update is already pending"
+    );
+    let archive = base.join("runtime-download.zip");
+    let temp = base.join("runtime-unpacked");
+    if temp.exists() {
+        fs::remove_dir_all(&temp)?;
+    }
+    curl(&release.url, Some(&archive))?;
+    anyhow::ensure!(
+        checksum(&archive)? == release.sha256,
+        "Release checksum mismatch"
+    );
+    unpack(&archive, &temp, &release.platform, &release.version)?;
+    let mut manifest: ReleaseManifest =
+        serde_json::from_slice(&fs::read(temp.join("release-manifest.json"))?)?;
+    if manifest.runtime_version == installed_runtime(&root.path) {
+        fs::remove_dir_all(temp)?;
+        let _ = fs::remove_file(archive);
+        return Ok(None);
+    }
+    let build_number = |s: &str| s.strip_prefix('b').and_then(|n| n.parse::<u64>().ok());
+    if let (Some(incoming), Some(current)) = (
+        build_number(&manifest.runtime_version),
+        build_number(&installed_runtime(&root.path)),
+    ) {
+        anyhow::ensure!(
+            incoming > current,
+            "Runtime release is older than the installed runtime"
+        );
+    }
+    for entry in fs::read_dir(&temp)? {
+        let entry = entry?;
+        if entry.file_name() != "runtime" && entry.file_name() != "release-manifest.json" {
+            if entry.file_type()?.is_dir() {
+                fs::remove_dir_all(entry.path())?;
+            } else {
+                fs::remove_file(entry.path())?;
+            }
+        }
+    }
+    manifest
+        .files
+        .retain(|name, _| name.starts_with("runtime/"));
+    atomic_write(
+        &temp.join("release-manifest.json"),
+        &serde_json::to_vec_pretty(&manifest)?,
+    )?;
+    let staged = base.join("staged");
+    if staged.exists() {
+        fs::remove_dir_all(&staged)?;
+    }
+    fs::rename(temp, staged)?;
+    atomic_write(&base.join("pending"), b"install")?;
+    let _ = fs::remove_file(archive);
+    Ok(Some(manifest.runtime_version))
+}
 pub fn request_rollback(root: &PortableRoot) -> Result<()> {
     let base = root.path.join("state/updates");
     let previous = base.join("previous");
-    anyhow::ensure!(
-        previous.join("app").is_dir() && previous.join("runtime").is_dir(),
-        "No previous release"
-    );
+    anyhow::ensure!(previous.join("runtime").is_dir(), "No previous release");
     let lock = fs::OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -358,7 +443,8 @@ pub fn request_rollback(root: &PortableRoot) -> Result<()> {
         product: "Vijaya".into(),
         version: "rollback".into(),
         platform: platform()?.into(),
-        runtime_version: "previous".into(),
+        runtime_version: fs::read_to_string(base.join("previous-runtime-version"))
+            .unwrap_or_else(|_| installed_runtime(&root.path)),
         files,
     };
     atomic_write(
@@ -382,9 +468,7 @@ pub fn apply_pending(root: &Path) -> Result<()> {
     lock.try_lock()
         .map_err(|_| anyhow::anyhow!("Update operation in progress"))?;
     let _lease = if base.join("pending").exists() || base.join("journal").exists() {
-        let root = PortableRoot {
-            path: root.to_path_buf(),
-        };
+        let root = PortableRoot::existing(root)?;
         Some(root.exclusive_lock()?)
     } else {
         None
@@ -417,6 +501,7 @@ pub fn apply_pending(root: &Path) -> Result<()> {
             serde_json::from_slice(&fs::read(staged.join("release-manifest.json"))?)?;
         anyhow::ensure!(manifest.product == "Vijaya", "Invalid staged release");
         verify_manifest(&staged, &manifest)?;
+        let old_runtime = installed_runtime(root);
         if previous.exists() {
             fs::remove_dir_all(&previous)?;
         }
@@ -440,6 +525,14 @@ pub fn apply_pending(root: &Path) -> Result<()> {
         }
         fs::remove_file(&pending)?;
         fs::remove_file(&journal)?;
+        atomic_write(
+            &base.join("previous-runtime-version"),
+            old_runtime.as_bytes(),
+        )?;
+        atomic_write(
+            &root.join("state/installed-runtime-version"),
+            manifest.runtime_version.as_bytes(),
+        )?;
         let _ = fs::remove_dir_all(&staged);
         return Ok(());
     } else {

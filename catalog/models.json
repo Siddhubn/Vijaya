@@ -1,0 +1,9 @@
+[
+  {"repository":"Qwen/Qwen2.5-0.5B-Instruct-GGUF","provider":"Qwen","license":"apache-2.0","capabilities":["text"]},
+  {"repository":"Qwen/Qwen2.5-1.5B-Instruct-GGUF","provider":"Qwen","license":"apache-2.0","capabilities":["text","code"]},
+  {"repository":"Qwen/Qwen2.5-3B-Instruct-GGUF","provider":"Qwen","license":"qwen-research","capabilities":["text","code"]},
+  {"repository":"Qwen/Qwen3-1.7B-GGUF","provider":"Qwen","license":"apache-2.0","capabilities":["text","code","reasoning"]},
+  {"repository":"Qwen/Qwen3-4B-GGUF","provider":"Qwen","license":"apache-2.0","capabilities":["text","code","reasoning"]},
+  {"repository":"ggml-org/gemma-3-1b-it-GGUF","provider":"Google via ggml-org","license":"gemma","capabilities":["text"]},
+  {"repository":"ggml-org/gemma-3-4b-it-GGUF","provider":"Google via ggml-org","license":"gemma","capabilities":["text","vision"]}
+]

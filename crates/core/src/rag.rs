@@ -9,6 +9,59 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{fs, path::Path, process::Command};
 
+/// Extract paragraph text from the main Word document without running Office or macros.
+fn docx_text(path: &Path) -> Result<String> {
+    use quick_xml::{events::Event, Reader};
+    use std::io::Read;
+    let mut archive = zip::ZipArchive::new(fs::File::open(path)?)?;
+    let mut part = archive
+        .by_name("word/document.xml")
+        .context("Missing DOCX document")?;
+    anyhow::ensure!(
+        part.size() <= 32 * 1024 * 1024,
+        "DOCX document is too large"
+    );
+    let mut xml = String::new();
+    (&mut part)
+        .take(32 * 1024 * 1024 + 1)
+        .read_to_string(&mut xml)?;
+    anyhow::ensure!(xml.len() <= 32 * 1024 * 1024, "DOCX document is too large");
+    let mut reader = Reader::from_str(&xml);
+    let mut text = String::new();
+    let mut in_text = false;
+    loop {
+        match reader.read_event()? {
+            Event::Start(e) if e.local_name().as_ref() == "t" => in_text = true,
+            Event::End(e) if e.local_name().as_ref() == "t" => in_text = false,
+            Event::End(e) if e.local_name().as_ref() == "p" => text.push_str("\n\n"),
+            Event::Empty(e) if e.local_name().as_ref() == "tab" => text.push('\t'),
+            Event::Empty(e) if e.local_name().as_ref() == "br" => text.push('\n'),
+            Event::Text(e) if in_text => {
+                text.push_str(&e.xml_content(quick_xml::XmlVersion::Implicit1_0))
+            }
+            Event::GeneralRef(e) if in_text => {
+                if let Some(c) = e.resolve_char_ref()? {
+                    text.push(c);
+                } else {
+                    let c = match e.as_ref() {
+                        "amp" => '&',
+                        "lt" => '<',
+                        "gt" => '>',
+                        "quot" => '"',
+                        "apos" => '\'',
+                        _ => anyhow::bail!("Unsupported DOCX entity"),
+                    };
+                    text.push(c);
+                }
+            }
+            Event::DocType(_) => anyhow::bail!("DOCX DTDs are forbidden"),
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    Ok(text)
+}
+
 #[derive(Debug, Serialize)]
 pub struct Source {
     pub document_id: String,
@@ -39,6 +92,8 @@ pub fn ingest(root: &PortableRoot, path: &Path) -> Result<String> {
             .context("PDF support requires pdftotext")?;
         anyhow::ensure!(out.status.success(), "PDF extraction failed");
         String::from_utf8(out.stdout)?
+    } else if ext == "docx" {
+        docx_text(path)?
     } else if [
         "txt", "md", "rs", "py", "js", "ts", "tsx", "json", "toml", "c", "cpp", "h", "java", "go",
         "yaml", "yml", "sql", "html", "css",

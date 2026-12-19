@@ -128,7 +128,7 @@ struct Chat {
     max_tokens: Option<u32>,
     stop: Option<Value>,
 }
-pub fn valid_message(message: &Value, model: &str) -> bool {
+pub fn valid_message(message: &Value, model: &str, root: &PortableRoot) -> bool {
     let role = message["role"].as_str().unwrap_or("");
     if !["system", "user", "assistant"].contains(&role) {
         return false;
@@ -137,8 +137,10 @@ pub fn valid_message(message: &Value, model: &str) -> bool {
         return true;
     }
     if role != "user"
-        || std::env::var("VIJAYA_VISION_MODEL").ok().as_deref() != Some(model)
-        || std::env::var_os("VIJAYA_MMPROJ").is_none()
+        || !crate::vision::projector(root, model)
+            .ok()
+            .flatten()
+            .is_some()
     {
         return false;
     }
@@ -160,16 +162,72 @@ pub fn valid_message(message: &Value, model: &str) -> bool {
             let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(encoded) else {
                 return false;
             };
-            (prefix == "data:image/png;base64" && bytes.starts_with(b"\x89PNG\r\n\x1a\n"))
-                || (prefix == "data:image/jpeg;base64" && bytes.starts_with(&[0xff, 0xd8, 0xff]))
+            let dimensions = if prefix == "data:image/png;base64" {
+                if bytes.len() < 24
+                    || !bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+                    || &bytes[12..16] != b"IHDR"
+                {
+                    return false;
+                }
+                Some((
+                    u32::from_be_bytes(bytes[16..20].try_into().unwrap()),
+                    u32::from_be_bytes(bytes[20..24].try_into().unwrap()),
+                ))
+            } else if prefix == "data:image/jpeg;base64" {
+                jpeg_dimensions(&bytes)
+            } else {
+                None
+            };
+            dimensions.is_some_and(|(w, h)| {
+                w > 0
+                    && h > 0
+                    && w <= 8192
+                    && h <= 8192
+                    && u64::from(w) * u64::from(h) <= 32_000_000
+            })
         }
         _ => false,
     })
 }
+fn jpeg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    if !bytes.starts_with(&[0xff, 0xd8]) {
+        return None;
+    }
+    let mut i = 2;
+    while i + 3 < bytes.len() {
+        if bytes[i] != 0xff {
+            return None;
+        }
+        while i < bytes.len() && bytes[i] == 0xff {
+            i += 1;
+        }
+        let marker = *bytes.get(i)?;
+        i += 1;
+        if marker == 0xda || marker == 0xd9 {
+            return None;
+        }
+        if marker == 0x01 || (0xd0..=0xd7).contains(&marker) {
+            continue;
+        }
+        let size = u16::from_be_bytes(bytes.get(i..i + 2)?.try_into().ok()?) as usize;
+        if size < 2 || i + size > bytes.len() {
+            return None;
+        }
+        if matches!(marker, 0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf) && size >= 7 {
+            let h = u16::from_be_bytes(bytes[i + 3..i + 5].try_into().ok()?) as u32;
+            let w = u16::from_be_bytes(bytes[i + 5..i + 7].try_into().ok()?) as u32;
+            return Some((w, h));
+        }
+        i += size;
+    }
+    None
+}
 async fn chat(State(a): State<App>, Json(c): Json<Chat>) -> Response {
     if c.messages.is_empty()
         || c.messages.len() > 256
-        || c.messages.iter().any(|m| !valid_message(m, &c.model))
+        || c.messages
+            .iter()
+            .any(|m| !valid_message(m, &c.model, &a.root))
         || c.temperature.is_some_and(|v| !(0.0..=2.0).contains(&v))
         || c.top_p.is_some_and(|v| !(0.0..=1.0).contains(&v))
         || c.max_tokens.is_some_and(|v| v == 0 || v > 32768)

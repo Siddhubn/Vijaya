@@ -4,7 +4,6 @@ use serde_json::{json, Value};
 use std::{
     io::{self, BufRead, Write},
     path::PathBuf,
-    time::Instant,
 };
 use vijaya_core::{config::Config, hardware, rag, registry, storage, PortableRoot, Runtime, Store};
 
@@ -33,7 +32,28 @@ enum Cmd {
         #[arg(long)]
         sha256: Option<String>,
     },
-    Recommend,
+    Recommend {
+        #[arg(long, value_enum, default_value_t)]
+        task: registry::Task,
+    },
+    Vision {
+        model: String,
+        projector: PathBuf,
+    },
+    Restore {
+        archive: PathBuf,
+        destination: PathBuf,
+    },
+    Backup {
+        #[arg(value_enum)]
+        kind: vijaya_core::backup::ExportKind,
+        output: PathBuf,
+    },
+    Developer {
+        path: PathBuf,
+        #[arg(long)]
+        diff: bool,
+    },
     Chat {
         #[arg(long)]
         model: Option<String>,
@@ -80,10 +100,21 @@ enum Cmd {
 enum UpdateCmd {
     Check,
     Stage,
+    Runtime,
     Rollback,
 }
 #[derive(Subcommand)]
 enum ModelCmd {
+    Update {
+        id: String,
+        catalog_file: PathBuf,
+        #[arg(long)]
+        activate: bool,
+    },
+    Rename {
+        id: String,
+        name: String,
+    },
     Add {
         file: PathBuf,
         #[arg(long)]
@@ -107,6 +138,17 @@ enum ModelCmd {
 }
 #[derive(Subcommand)]
 enum ConversationCmd {
+    Search {
+        query: String,
+    },
+    Rename {
+        id: String,
+        title: String,
+    },
+    DeleteAll {
+        #[arg(long)]
+        yes: bool,
+    },
     List,
     Export {
         id: String,
@@ -163,6 +205,14 @@ async fn main() {
 }
 async fn run() -> Result<()> {
     let cli = Cli::parse();
+    if let Cmd::Restore {
+        archive,
+        destination,
+    } = &cli.command
+    {
+        vijaya_core::backup::restore(archive, destination)?;
+        return print(json!({"restored":destination}), cli.json);
+    }
     let root = PortableRoot::discover(cli.root)?;
     let _lease = if matches!(
         &cli.command,
@@ -224,57 +274,46 @@ async fn run() -> Result<()> {
         }
         Cmd::Model {
             command: ModelCmd::Benchmark { id },
-        } => {
-            let rt = Runtime::new(root.clone());
-            let start = Instant::now();
-            rt.ensure(&id).await?;
-            let load = start.elapsed().as_secs_f64();
-            let start = Instant::now();
-            let response=rt.proxy(&id,"/v1/chat/completions",json!({"messages":[{"role":"user","content":"Count from one to ten."}],"max_tokens":64,"stream":true})).await?;
-            let mut first_token = None;
-            let output = vijaya_core::runtime::collect_stream(response, |_| {
-                if first_token.is_none() {
-                    first_token = Some(start.elapsed().as_secs_f64());
-                }
-            })
-            .await?;
-            let generation = start.elapsed().as_secs_f64();
-            let tokens = rt
-                .proxy(&id, "/tokenize", json!({"content":output}))
-                .await?;
-            let token_body = axum_body(tokens).await?;
-            let count = token_body["tokens"].as_array().map(Vec::len);
-            let rate = count.and_then(|n| {
-                first_token.and_then(|first| {
-                    if generation > first {
-                        Some(n as f64 / (generation - first))
-                    } else {
-                        None
-                    }
-                })
-            });
-            let result = json!({"load_seconds":load,"first_token_seconds":first_token,"generation_seconds":generation,"output_tokens":count,"tokens_per_second":rate,"peak_ram_bytes":null,"peak_vram_bytes":null});
-            let s = Store::open(&root)?;
-            let h = hardware::scan(&root);
-            s.save_host(&h)?;
-            s.conn.execute(
-                "INSERT INTO benchmarks VALUES (?1,?2,?3,?4,?5,?6)",
-                rusqlite::params![
-                    &vijaya_core::store::id(),
-                    &h.fingerprint,
-                    &id,
-                    &rt.status().await.to_string(),
-                    &result.to_string(),
-                    &vijaya_core::store::now()
-                ],
-            )?;
-            rt.stop().await?;
-            result
+        } => json!(vijaya_core::benchmark::run(&root, &id).await?),
+        Cmd::Recommend { task } => {
+            let store = Store::open(&root)?;
+            json!(registry::recommend_for(
+                &root,
+                &registry::list(&store)?,
+                &hardware::scan(&root),
+                &store,
+                task
+            )?)
         }
-        Cmd::Recommend => json!(registry::recommend(
-            &registry::list(&Store::open(&root)?)?,
-            &hardware::scan(&root)
-        )),
+        Cmd::Vision { model, projector } => {
+            vijaya_core::vision::configure(&root, &model, &projector)?;
+            json!({"configured":model})
+        }
+        Cmd::Restore { .. } => unreachable!(),
+        Cmd::Backup { kind, output } => {
+            vijaya_core::backup::export(&root, &output, kind)?;
+            json!({"exported":output})
+        }
+        Cmd::Developer { path, diff } => {
+            json!({"context":vijaya_core::developer::context(&path, diff)?})
+        }
+        Cmd::Model {
+            command:
+                ModelCmd::Update {
+                    id,
+                    catalog_file,
+                    activate,
+                },
+        } => {
+            let file = serde_json::from_slice(&std::fs::read(catalog_file)?)?;
+            json!(registry::update_model(&root, &id, &file, activate)?)
+        }
+        Cmd::Model {
+            command: ModelCmd::Rename { id, name },
+        } => {
+            registry::rename(&root, &id, &name)?;
+            json!({"renamed":id})
+        }
         Cmd::Serve { port } => {
             vijaya_core::api::serve(root, port).await?;
             return Ok(());
@@ -329,9 +368,19 @@ async fn run() -> Result<()> {
         Cmd::Conversations { command } => {
             let s = Store::open(&root)?;
             match command {
+                ConversationCmd::Search { query } => json!(s.search_conversations(&query)?),
+                ConversationCmd::Rename { id, title } => {
+                    s.rename_conversation(&id, &title)?;
+                    json!({"renamed":id})
+                }
+                ConversationCmd::DeleteAll { yes } => {
+                    confirm(yes, "Permanently delete all conversations?")?;
+                    json!({"deleted":s.delete_all_conversations(true)?})
+                }
                 ConversationCmd::List => json!(s.conversations()?),
                 ConversationCmd::Export { id, output } => {
-                    let (c, m) = s.conversation(&id)?;
+                    let (c, _) = s.conversation(&id)?;
+                    let m = s.message_payloads(&id)?;
                     let v = json!({"conversation":c,"messages":m});
                     if let Some(p) = output {
                         std::fs::write(p, serde_json::to_vec_pretty(&v)?)?;
@@ -419,6 +468,9 @@ async fn run() -> Result<()> {
         }
         Cmd::Update { command } => match command {
             UpdateCmd::Check => json!(vijaya_core::update::check(&root)?),
+            UpdateCmd::Runtime => {
+                json!({"runtime_version":vijaya_core::update::stage_runtime(&root)?,"message":"Restart the portable launcher to apply a staged runtime."})
+            }
             UpdateCmd::Stage => {
                 json!({"release":vijaya_core::update::stage(&root)?,"message":"Restart using the portable launcher to apply a staged update."})
             }
@@ -429,9 +481,4 @@ async fn run() -> Result<()> {
         },
     };
     print(out, cli.json)
-}
-// Convert string references into SQLite parameters without exposing SQL construction to callers.
-async fn axum_body(r: axum::http::Response<axum::body::Body>) -> Result<Value> {
-    let b = axum::body::to_bytes(r.into_body(), 16 * 1024 * 1024).await?;
-    Ok(serde_json::from_slice(&b)?)
 }

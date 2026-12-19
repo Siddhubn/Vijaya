@@ -28,6 +28,7 @@ pub struct Conversation {
 }
 impl Store {
     pub fn open(root: &PortableRoot) -> Result<Self> {
+        root.validate_identity()?;
         let path = root.path.join("state/vijaya.sqlite3");
         let mut conn = Connection::open(path)?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
@@ -153,6 +154,43 @@ impl Store {
         anyhow::ensure!(confirmed, "Confirmation required");
         self.conn
             .execute("DELETE FROM conversations WHERE id=?1", [id])?;
+        Ok(())
+    }
+    pub fn search_conversations(&self, query: &str) -> Result<Vec<Conversation>> {
+        let q = query.to_lowercase();
+        let mut found = Vec::new();
+        for c in self.conversations()? {
+            let (_, messages) = self.conversation(&c.id)?;
+            if c.title.to_lowercase().contains(&q)
+                || messages
+                    .iter()
+                    .any(|m| m.content.to_lowercase().contains(&q))
+            {
+                found.push(c);
+            }
+        }
+        Ok(found)
+    }
+    pub fn rename_conversation(&self, id: &str, title: &str) -> Result<()> {
+        anyhow::ensure!(
+            !title.trim().is_empty() && title.len() <= 500,
+            "Invalid title"
+        );
+        let n = self.conn.execute(
+            "UPDATE conversations SET title=?1,updated_at=?2 WHERE id=?3",
+            params![title, now(), id],
+        )?;
+        anyhow::ensure!(n == 1, "Conversation not found");
+        Ok(())
+    }
+    pub fn delete_all_conversations(&self, confirmed: bool) -> Result<usize> {
+        anyhow::ensure!(confirmed, "Confirmation required");
+        Ok(self.conn.execute("DELETE FROM conversations", [])?)
+    }
+    /// Remove only the most recent assistant reply, keeping the user message and attachments.
+    pub fn remove_last_reply(&self, id: &str) -> Result<()> {
+        let n = self.conn.execute("DELETE FROM messages WHERE rowid=(SELECT rowid FROM messages WHERE conversation_id=?1 AND role='assistant' AND rowid=(SELECT MAX(rowid) FROM messages WHERE conversation_id=?1))", [id])?;
+        anyhow::ensure!(n == 1, "No final assistant reply to regenerate");
         Ok(())
     }
     pub fn setting(&self, key: &str) -> Result<Option<String>> {
