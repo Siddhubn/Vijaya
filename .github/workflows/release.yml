@@ -80,7 +80,7 @@ jobs:
           path: release
           merge-multiple: true
       - name: Sign release provenance with GitHub OIDC
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: release/*.zip
       - name: Verify signed provenance
