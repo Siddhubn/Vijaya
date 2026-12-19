@@ -55,3 +55,7 @@ PDF indexing requires `pdftotext`. Model inference requires a separately install
 ## License
 
 [MIT License](LICENSE)
+
+### Vision models
+
+For a compatible multimodal GGUF, set `VIJAYA_VISION_MODEL` to its registry ID and `VIJAYA_MMPROJ` to the absolute path of its matching llama.cpp projector. Restart Vijaya after changing these variables. The desktop composer and local chat API accept PNG and JPEG images for that model. Projector compatibility depends on the runtime and model.

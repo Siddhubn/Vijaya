@@ -22,5 +22,7 @@ bytes.workspace = true
 futures-util.workspace = true
 libc.workspace = true
 
+base64 = "0.22"
+
 [dev-dependencies]
 tempfile = "3"

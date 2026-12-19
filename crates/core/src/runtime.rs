@@ -147,7 +147,8 @@ impl Runtime {
         let port = listener.local_addr()?.port();
         drop(listener);
         let token = Uuid::new_v4().to_string();
-        let mut child = Command::new(binary)
+        let mut command = Command::new(binary);
+        command
             .arg("--model")
             .arg(self.root.resolve(&m.path)?)
             .args([
@@ -165,7 +166,17 @@ impl Runtime {
                 &config.gpu_layers.to_string(),
                 "--batch-size",
                 &config.batch_size.to_string(),
-            ])
+            ]);
+        if std::env::var("VIJAYA_VISION_MODEL").ok().as_deref() == Some(model_id) {
+            let projector =
+                std::env::var_os("VIJAYA_MMPROJ").context("Vision projector is not configured")?;
+            anyhow::ensure!(
+                std::path::Path::new(&projector).is_file(),
+                "Vision projector not found"
+            );
+            command.arg("--mmproj").arg(projector);
+        }
+        let mut child = command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
