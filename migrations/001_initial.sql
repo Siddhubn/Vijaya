@@ -1,0 +1,15 @@
+PRAGMA foreign_keys=ON;
+CREATE TABLE app_metadata(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+CREATE TABLE devices(id TEXT PRIMARY KEY,display_name TEXT,created_at TEXT,last_seen_at TEXT,schema_version INTEGER);
+CREATE TABLE hosts(id TEXT PRIMARY KEY,fingerprint TEXT UNIQUE,os TEXT,architecture TEXT,profile_json TEXT,created_at TEXT,updated_at TEXT);
+CREATE TABLE models(id TEXT PRIMARY KEY,publisher TEXT,display_name TEXT,capabilities_json TEXT,source_json TEXT,license TEXT,created_at TEXT);
+CREATE TABLE model_variants(id TEXT PRIMARY KEY,model_id TEXT REFERENCES models(id),format TEXT,quantization TEXT,path TEXT UNIQUE,size_bytes INTEGER,sha256 TEXT,metadata_json TEXT,status TEXT,created_at TEXT,verified_at TEXT);
+CREATE TABLE model_activations(id TEXT PRIMARY KEY,host_id TEXT REFERENCES hosts(id),variant_id TEXT REFERENCES model_variants(id),active BOOLEAN,created_at TEXT,updated_at TEXT);
+CREATE TABLE conversations(id TEXT PRIMARY KEY,title TEXT,model_variant_id TEXT,created_at TEXT,updated_at TEXT,archived BOOLEAN DEFAULT 0);
+CREATE TABLE messages(id TEXT PRIMARY KEY,conversation_id TEXT REFERENCES conversations(id) ON DELETE CASCADE,role TEXT,content TEXT,attachments_json TEXT,token_count INTEGER,created_at TEXT);
+CREATE INDEX messages_conversation ON messages(conversation_id,created_at);
+CREATE TABLE benchmarks(id TEXT PRIMARY KEY,host_id TEXT REFERENCES hosts(id),variant_id TEXT REFERENCES model_variants(id),runtime_json TEXT,result_json TEXT,created_at TEXT);
+CREATE TABLE documents(id TEXT PRIMARY KEY,path TEXT,sha256 TEXT UNIQUE,mime_type TEXT,size_bytes INTEGER,status TEXT,created_at TEXT,updated_at TEXT);
+CREATE TABLE chunks(id TEXT PRIMARY KEY,document_id TEXT REFERENCES documents(id) ON DELETE CASCADE,chunk_index INTEGER,content TEXT,metadata_json TEXT);
+CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT NOT NULL,scope TEXT NOT NULL);
+PRAGMA user_version=1;

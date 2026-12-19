@@ -1,0 +1,240 @@
+use crate::{config::Config, registry, storage::PortableRoot, store::Store};
+use anyhow::{Context, Result};
+use axum::{
+    body::Body,
+    http::{Request, Response, StatusCode},
+    response::IntoResponse,
+};
+use bytes::Bytes;
+use http_body_util::Full;
+use hyper_util::{
+    client::legacy::{connect::HttpConnector, Client},
+    rt::TokioExecutor,
+};
+use serde::{Deserialize, Serialize};
+use std::{path::PathBuf, process::Stdio, time::Duration};
+use tokio::{
+    net::TcpListener,
+    process::{Child, Command},
+    sync::Mutex,
+};
+use uuid::Uuid;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RuntimeConfig {
+    pub backend: String,
+    pub threads: usize,
+    pub gpu_layers: u32,
+    pub context_tokens: u32,
+    pub batch_size: u32,
+}
+struct Process {
+    child: Child,
+    model: String,
+    port: u16,
+    token: String,
+    config: RuntimeConfig,
+}
+pub struct Runtime {
+    pub root: PortableRoot,
+    process: Mutex<Option<Process>>,
+    client: Client<HttpConnector, Full<Bytes>>,
+}
+impl Runtime {
+    pub fn new(root: PortableRoot) -> Self {
+        Self {
+            root,
+            process: Mutex::new(None),
+            client: Client::builder(TokioExecutor::new()).build_http(),
+        }
+    }
+    fn binary(&self) -> Result<PathBuf> {
+        if let Some(p) = std::env::var_os("VIJAYA_LLAMA_SERVER") {
+            let p = PathBuf::from(p);
+            anyhow::ensure!(p.is_file(), "Runtime binary not found");
+            return Ok(p);
+        }
+        let platform = match std::env::consts::OS {
+            "windows" => "windows-x64",
+            "linux" => "linux-x64",
+            _ => anyhow::bail!("Unsupported runtime platform"),
+        };
+        let name = if cfg!(windows) {
+            "llama-server.exe"
+        } else {
+            "llama-server"
+        };
+        let p = self.root.path.join("runtime").join(platform).join(name);
+        anyhow::ensure!(
+            p.is_file(),
+            "Install a compatible llama-server at {}",
+            p.display()
+        );
+        Ok(p)
+    }
+    pub async fn stop(&self) -> Result<()> {
+        let mut guard = self.process.lock().await;
+        if let Some(mut p) = guard.take() {
+            let _ = p.child.kill().await;
+        }
+        Ok(())
+    }
+    pub async fn status(&self) -> serde_json::Value {
+        let mut g = self.process.lock().await;
+        if let Some(p) = g.as_mut() {
+            if p.child.try_wait().ok().flatten().is_none() {
+                return serde_json::json!({"state":"ready","model":p.model,"config":p.config});
+            }
+        }
+        *g = None;
+        serde_json::json!({"state":"unloaded"})
+    }
+    pub async fn ensure(&self, model_id: &str) -> Result<(u16, String)> {
+        let mut g = self.process.lock().await;
+        if let Some(p) = g.as_mut() {
+            if p.model == model_id && p.child.try_wait()?.is_none() {
+                return Ok((p.port, p.token.clone()));
+            }
+        }
+        let store = Store::open(&self.root)?;
+        let m = registry::get(&store, model_id)?;
+        anyhow::ensure!(registry::verify(&self.root, &m)?, "Model checksum mismatch");
+        let binary = self.binary()?;
+        let h = crate::hardware::scan(&self.root);
+        let rec = registry::recommend(&[m.clone()], &h).remove(0);
+        anyhow::ensure!(rec.compatible, "{}", rec.reason);
+        let cfg = Config::load(&self.root.path)?;
+        let context = cfg
+            .inference
+            .default_context_tokens
+            .min(
+                m.metadata
+                    .context_tokens
+                    .unwrap_or(8192)
+                    .min(u32::MAX as u64) as u32,
+            )
+            .min(if h.memory.available_bytes < 12 * 1024 * 1024 * 1024 {
+                2048
+            } else {
+                8192
+            })
+            .max(128);
+        // CPU is the reliable default. Explicit backend selection requires a matching runtime bundle.
+        let backend = std::env::var("VIJAYA_BACKEND").unwrap_or_else(|_| "cpu".into());
+        anyhow::ensure!(
+            ["cpu", "cuda", "vulkan"].contains(&backend.as_str()),
+            "Invalid backend"
+        );
+        if backend == "cuda" {
+            anyhow::ensure!(
+                h.gpus
+                    .iter()
+                    .any(|g| g.backends.iter().any(|b| b == "cuda")),
+                "CUDA unavailable"
+            );
+        }
+        let config = RuntimeConfig {
+            backend: backend.clone(),
+            threads: h.cpu.threads.saturating_sub(1).max(1),
+            gpu_layers: if backend == "cpu" { 0 } else { 999 },
+            context_tokens: context,
+            batch_size: 256,
+        };
+        if let Some(mut old) = g.take() {
+            let _ = old.child.kill().await;
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        drop(listener);
+        let token = Uuid::new_v4().to_string();
+        let mut child = Command::new(binary)
+            .arg("--model")
+            .arg(self.root.resolve(&m.path)?)
+            .args([
+                "--host",
+                "127.0.0.1",
+                "--port",
+                &port.to_string(),
+                "--api-key",
+                &token,
+                "--ctx-size",
+                &context.to_string(),
+                "--threads",
+                &config.threads.to_string(),
+                "--n-gpu-layers",
+                &config.gpu_layers.to_string(),
+                "--batch-size",
+                &config.batch_size.to_string(),
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .context("Cannot start llama-server")?;
+        for _ in 0..600 {
+            if let Some(status) = child.try_wait()? {
+                anyhow::bail!("llama-server exited: {status}")
+            }
+            let req = Request::builder()
+                .uri(format!("http://127.0.0.1:{port}/health"))
+                .header("Authorization", format!("Bearer {token}"))
+                .body(Full::new(Bytes::new()))?;
+            if let Ok(Ok(r)) =
+                tokio::time::timeout(Duration::from_secs(2), self.client.request(req)).await
+            {
+                if r.status().is_success() {
+                    *g = Some(Process {
+                        child,
+                        model: model_id.into(),
+                        port,
+                        token: token.clone(),
+                        config,
+                    });
+                    return Ok((port, token));
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        let _ = child.kill().await;
+        anyhow::bail!("Runtime startup timed out")
+    }
+    pub async fn proxy(
+        &self,
+        model: &str,
+        path: &str,
+        mut payload: serde_json::Value,
+    ) -> Result<Response<Body>> {
+        let (port, token) = self.ensure(model).await?;
+        // llama-server uses its loaded model regardless of the public registry identifier.
+        payload
+            .as_object_mut()
+            .context("Expected JSON object")?
+            .remove("model");
+        let req = Request::builder()
+            .method("POST")
+            .uri(format!("http://127.0.0.1:{port}{path}"))
+            .header("content-type", "application/json")
+            .header("authorization", format!("Bearer {token}"))
+            .body(Full::new(Bytes::from(serde_json::to_vec(&payload)?)))?;
+        let r = self
+            .client
+            .request(req)
+            .await
+            .context("Runtime request failed")?;
+        let status = r.status();
+        let content_type = r.headers().get("content-type").cloned();
+        let mut out = Response::builder().status(status);
+        if let Some(ct) = content_type {
+            out = out.header("content-type", ct);
+        }
+        Ok(out.body(Body::new(r.into_body()))?)
+    }
+}
+pub fn error_response(e: anyhow::Error) -> axum::response::Response {
+    (
+        StatusCode::BAD_REQUEST,
+        axum::Json(serde_json::json!({"error":{"message":e.to_string(),"type":"vijaya_error"}})),
+    )
+        .into_response()
+}

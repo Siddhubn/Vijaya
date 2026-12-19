@@ -1,0 +1,135 @@
+use crate::storage::PortableRoot;
+use anyhow::{Context, Result};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+pub fn id() -> String {
+    Uuid::new_v4().to_string()
+}
+pub fn now() -> String {
+    chrono::Utc::now().to_rfc3339()
+}
+pub struct Store {
+    pub conn: Connection,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Message {
+    pub role: String,
+    pub content: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Conversation {
+    pub id: String,
+    pub title: String,
+    pub model_variant_id: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+impl Store {
+    pub fn open(root: &PortableRoot) -> Result<Self> {
+        let path = root.path.join("state/vijaya.sqlite3");
+        let mut conn = Connection::open(path)?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        conn.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=DELETE;")?;
+        let version: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        anyhow::ensure!(version <= 1, "Database was created by a newer version");
+        if version == 0 {
+            let tx = conn.transaction()?;
+            tx.execute_batch(include_str!("../../../migrations/001_initial.sql"))?;
+            tx.commit()?;
+        }
+        Ok(Self { conn })
+    }
+    pub fn checkpoint(&self) -> Result<()> {
+        let result: String = self
+            .conn
+            .query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
+        anyhow::ensure!(result == "ok", "Database integrity check failed: {result}");
+        Ok(())
+    }
+    pub fn save_host(&self, h: &crate::hardware::HardwareProfile) -> Result<String> {
+        let id = h.fingerprint.clone();
+        let t = now();
+        self.conn.execute("INSERT INTO hosts VALUES (?1,?1,?2,?3,?4,?5,?5) ON CONFLICT(fingerprint) DO UPDATE SET profile_json=excluded.profile_json,updated_at=excluded.updated_at",params![id,h.os,h.architecture,serde_json::to_string(h)?,t])?;
+        Ok(id)
+    }
+    pub fn create_conversation(&self, title: &str, model: Option<&str>) -> Result<Conversation> {
+        anyhow::ensure!(
+            !title.trim().is_empty() && title.len() <= 500,
+            "Invalid title"
+        );
+        let c = Conversation {
+            id: id(),
+            title: title.into(),
+            model_variant_id: model.map(str::to_owned),
+            created_at: now(),
+            updated_at: now(),
+        };
+        self.conn.execute("INSERT INTO conversations(id,title,model_variant_id,created_at,updated_at) VALUES (?1,?2,?3,?4,?5)",params![c.id,c.title,c.model_variant_id,c.created_at,c.updated_at])?;
+        Ok(c)
+    }
+    pub fn conversations(&self) -> Result<Vec<Conversation>> {
+        let mut s=self.conn.prepare("SELECT id,title,model_variant_id,created_at,updated_at FROM conversations ORDER BY updated_at DESC")?;
+        let rows = s.query_map([], |r| {
+            Ok(Conversation {
+                id: r.get(0)?,
+                title: r.get(1)?,
+                model_variant_id: r.get(2)?,
+                created_at: r.get(3)?,
+                updated_at: r.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+    pub fn conversation(&self, id: &str) -> Result<(Conversation, Vec<Message>)> {
+        let c = self
+            .conversations()?
+            .into_iter()
+            .find(|c| c.id == id)
+            .context("Conversation not found")?;
+        let mut s = self
+            .conn
+            .prepare("SELECT role,content FROM messages WHERE conversation_id=?1 ORDER BY rowid")?;
+        let rows = s.query_map([id], |r| {
+            Ok(Message {
+                role: r.get(0)?,
+                content: r.get(1)?,
+            })
+        })?;
+        Ok((c, rows.collect::<rusqlite::Result<Vec<_>>>()?))
+    }
+    pub fn add_message(&self, id_: &str, role: &str, content: &str) -> Result<()> {
+        anyhow::ensure!(
+            ["system", "user", "assistant"].contains(&role) && content.len() <= 4 * 1024 * 1024,
+            "Invalid message"
+        );
+        self.conn.execute(
+            "INSERT INTO messages VALUES (?1,?2,?3,?4,'[]',NULL,?5)",
+            params![id(), id_, role, content, now()],
+        )?;
+        self.conn.execute(
+            "UPDATE conversations SET updated_at=?1 WHERE id=?2",
+            params![now(), id_],
+        )?;
+        Ok(())
+    }
+    pub fn delete_conversation(&self, id: &str, confirmed: bool) -> Result<()> {
+        anyhow::ensure!(confirmed, "Confirmation required");
+        self.conn
+            .execute("DELETE FROM conversations WHERE id=?1", [id])?;
+        Ok(())
+    }
+    pub fn setting(&self, key: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row("SELECT value FROM settings WHERE key=?1", [key], |r| {
+                r.get(0)
+            })
+            .optional()?)
+    }
+    pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
+        self.conn.execute("INSERT INTO settings VALUES (?1,?2,'portable') ON CONFLICT(key) DO UPDATE SET value=excluded.value",params![key,value])?;
+        Ok(())
+    }
+}
