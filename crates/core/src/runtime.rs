@@ -238,3 +238,35 @@ pub fn error_response(e: anyhow::Error) -> axum::response::Response {
     )
         .into_response()
 }
+
+/// Consume llama-server's SSE stream without assuming chunk boundaries match events.
+pub async fn collect_stream(
+    response: Response<Body>,
+    mut on_token: impl FnMut(&str),
+) -> Result<String> {
+    use futures_util::StreamExt;
+    anyhow::ensure!(response.status().is_success(), "Inference failed");
+    let mut stream = response.into_body().into_data_stream();
+    let mut pending = Vec::<u8>::new();
+    let mut output = String::new();
+    while let Some(chunk) = stream.next().await {
+        pending.extend_from_slice(&chunk?);
+        anyhow::ensure!(pending.len() <= 8 * 1024 * 1024, "Runtime event too large");
+        while let Some(end) = pending.iter().position(|b| *b == b'\n') {
+            let line: Vec<u8> = pending.drain(..=end).collect();
+            let line = std::str::from_utf8(&line)?.trim();
+            if let Some(data) = line.strip_prefix("data:") {
+                let data = data.trim();
+                if data == "[DONE]" {
+                    return Ok(output);
+                }
+                let event: serde_json::Value = serde_json::from_str(data)?;
+                if let Some(token) = event["choices"][0]["delta"]["content"].as_str() {
+                    output.push_str(token);
+                    on_token(token);
+                }
+            }
+        }
+    }
+    Ok(output)
+}

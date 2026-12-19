@@ -1,6 +1,7 @@
 import React, {useEffect, useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {invoke} from '@tauri-apps/api/core';
+import {listen} from '@tauri-apps/api/event';
 import './style.css';
 
 type Model={id:string;name:string;size_bytes:number;status:string;metadata:{architecture:string}};
@@ -25,9 +26,17 @@ function App(){
  async function refresh(){const d=await call<Dashboard>('dashboard');setDash(d);setModel(v=>v||d.active||d.models[0]?.id||'');}
  async function task(fn:()=>Promise<void>){setBusy(true);setError('');setNotice('');try{await fn()}catch(e){setError(String(e))}finally{setBusy(false)}}
  useEffect(()=>{void task(refresh)},[]);
+ useEffect(()=>{let disposed=false;let off:(()=>void)|undefined;
+   void listen<{id:string;token:string}>('chat-token',e=>setMessages(old=>{
+     const next=[...old];const last=next[next.length-1];
+     if(last?.role==='assistant')next[next.length-1]={...last,content:last.content+e.payload.token};
+     else next.push({role:'assistant',content:e.payload.token});
+     return next;
+   })).then(f=>{if(disposed)f();else off=f});return ()=>{disposed=true;off?.()};
+ },[]);
  function navigate(p:Page){setPage(p);setError('');setNotice('');setPath('');if(p==='Settings')void task(async()=>setSettings(await call<Settings>('settings')));if(p==='Diagnostics')void task(async()=>setDoctor(await call('doctor')));}
  async function openConversation(id:string){await task(async()=>{const r=await call<{messages:Message[];conversation:Conversation}>('conversation',{id});setCid(id);setMessages(r.messages);setPage('Chat')})}
- async function send(){if(!prompt.trim()||!model)return;const text=prompt;setPrompt('');setMessages(m=>[...m,{role:'user',content:text}]);await task(async()=>{const r=await call<{id:string;content:string}>('chat',{model,prompt:text,conversation_id:cid,knowledge});setCid(r.id);setMessages(m=>[...m,{role:'assistant',content:r.content}]);await refresh()})}
+ async function send(){if(!prompt.trim()||!model)return;const text=prompt;setPrompt('');setMessages(m=>[...m,{role:'user',content:text}]);await task(async()=>{const r=await call<{id:string;content:string}>('chat',{model,prompt:text,conversation_id:cid,knowledge});setCid(r.id);setMessages(m=>m.at(-1)?.role==='assistant'?m:[...m,{role:'assistant',content:r.content}]);await refresh()})}
  const h=dash?.hardware;
  return <div className="shell">
   <aside><div className="brand"><div className="mark">V</div><div><strong>Vijaya</strong><small>PORTABLE LOCAL AI</small></div></div>
