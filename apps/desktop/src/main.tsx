@@ -3,6 +3,7 @@ import {createRoot} from 'react-dom/client';
 import {invoke} from '@tauri-apps/api/core';
 import {listen} from '@tauri-apps/api/event';
 import './style.css';
+import packageInfo from '../package.json';
 const Markdown=lazy(()=>import('./Markdown'));
 
 type Model={id:string;name:string;size_bytes:number;status:string;metadata:{architecture:string}};
@@ -60,7 +61,7 @@ function App(){
   <aside><div className="brand"><div className="mark">V</div><div><strong>Vijaya</strong><small>PORTABLE LOCAL AI</small></div></div>
    <div className="navlabel">WORKSPACE</div>
    <nav>{pages.map(p=><button key={p} className={page===p?'selected':''} onClick={()=>navigate(p)}><span className="icon">{icons[p]}</span>{p}</button>)}</nav>
-   <div className="sidefoot"><span className="dot"/> Local workspace <small>Vijaya 0.1</small></div>
+   <div className="sidefoot"><span className="dot"/> Local workspace <small>Vijaya {packageInfo.version}</small></div>
   </aside>
   <main><header><div><div className="eyebrow">VIJAYA / WORKSPACE</div><h1>{page}</h1></div><span className="pill"><span className="dot"/> Local only</span></header>
    {!connected&&<div role="alert" className="alert">Portable storage disconnected. Reconnect the same drive to resume.</div>}{error&&<div role="alert" className="alert">{error}</div>}{notice&&<div role="status" className="notice">{notice}</div>}

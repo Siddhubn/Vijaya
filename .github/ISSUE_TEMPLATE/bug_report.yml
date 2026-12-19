@@ -1,0 +1,35 @@
+name: Bug report
+description: Report a reproducible Vijaya problem
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: "For vulnerabilities, use the security policy. Remove tokens and private content from all attachments."
+  - type: input
+    id: version
+    attributes:
+      label: Vijaya version
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Operating system and hardware
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected and actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Redacted diagnostics
