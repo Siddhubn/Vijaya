@@ -22,6 +22,8 @@ pub struct GgufMeta {
     pub name: String,
     pub context_tokens: Option<u64>,
     pub file_type: Option<u64>,
+    #[serde(default)]
+    pub block_count: Option<u64>,
 }
 fn u32r(r: &mut impl Read) -> Result<u32> {
     let mut b = [0; 4];
@@ -92,8 +94,10 @@ pub fn inspect(path: &Path) -> Result<GgufMeta> {
         name: String::new(),
         context_tokens: None,
         file_type: None,
+        block_count: None,
     };
     let mut contexts = Vec::new();
+    let mut blocks = Vec::new();
     for _ in 0..count {
         anyhow::ensure!(
             f.stream_position()? < len.min(128 * 1024 * 1024),
@@ -106,6 +110,7 @@ pub fn inspect(path: &Path) -> Result<GgufMeta> {
             "general.architecture" => meta.architecture = v.as_str().unwrap_or("").into(),
             "general.name" => meta.name = v.as_str().unwrap_or("").into(),
             "general.file_type" => meta.file_type = v.as_u64(),
+            _ if key.ends_with(".block_count") => blocks.push((key, v.as_u64())),
             _ if key.ends_with(".context_length") => contexts.push((key, v.as_u64())),
             _ => {}
         }
@@ -117,6 +122,10 @@ pub fn inspect(path: &Path) -> Result<GgufMeta> {
     meta.context_tokens = contexts
         .into_iter()
         .find(|(k, _)| k == &format!("{}.context_length", meta.architecture))
+        .and_then(|(_, v)| v);
+    meta.block_count = blocks
+        .into_iter()
+        .find(|(k, _)| k == &format!("{}.block_count", meta.architecture))
         .and_then(|(_, v)| v);
     if meta.name.is_empty() {
         meta.name = path

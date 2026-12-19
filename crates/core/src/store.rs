@@ -33,10 +33,15 @@ impl Store {
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=DELETE;")?;
         let version: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        anyhow::ensure!(version <= 1, "Database was created by a newer version");
+        anyhow::ensure!(version <= 2, "Database was created by a newer version");
         if version == 0 {
             let tx = conn.transaction()?;
             tx.execute_batch(include_str!("../../../migrations/001_initial.sql"))?;
+            tx.commit()?;
+        }
+        if version < 2 {
+            let tx = conn.transaction()?;
+            tx.execute_batch(include_str!("../../../migrations/002_document_sources.sql"))?;
             tx.commit()?;
         }
         Ok(Self { conn })

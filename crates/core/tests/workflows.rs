@@ -71,3 +71,37 @@ fn local_knowledge_and_profile() {
     assert!(h.cpu.threads > 0);
     Store::open(&root).unwrap().save_host(&h).unwrap();
 }
+
+#[test]
+fn cosine_handles_invalid_vectors() {
+    assert!((rag::cosine(&[1.0, 0.0], &[1.0, 0.0]).unwrap() - 1.0).abs() < 1e-9);
+    assert_eq!(rag::cosine(&[1.0, 0.0], &[0.0, 1.0]), Some(0.0));
+    assert_eq!(rag::cosine(&[0.0], &[0.0]), None);
+    assert_eq!(rag::cosine(&[1.0], &[1.0, 2.0]), None);
+}
+
+#[test]
+fn configurable_document_chunks_and_validation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = PortableRoot::open(tmp.path().join("drive")).unwrap();
+    let mut config = vijaya_core::config::Config::default();
+    config.rag.chunk_chars = 256;
+    config.rag.overlap_chars = 32;
+    config.save(&root.path).unwrap();
+    config.rag.overlap_chars = 256;
+    assert!(config.save(&root.path).is_err());
+    let doc = tmp.path().join("notes.txt");
+    fs::write(&doc, "A paragraph about bicycles.\n\n".repeat(50)).unwrap();
+    let id = rag::ingest(&root, &doc).unwrap();
+    let store = Store::open(&root).unwrap();
+    let (count, max_size): (usize, usize) = store
+        .conn
+        .query_row(
+            "SELECT count(*),max(length(content)) FROM chunks WHERE document_id=?1",
+            [&id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert!(count > 1);
+    assert!(max_size <= 256);
+}

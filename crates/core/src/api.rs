@@ -242,11 +242,12 @@ struct Search {
     k: Option<usize>,
 }
 async fn search(State(a): State<App>, Json(q): Json<Search>) -> ApiResult {
-    Ok(Json(json!(rag::retrieve(
+    Ok(Json(json!(rag::retrieve_local(
         &a.root,
         &q.query,
         q.k.unwrap_or(8)
     )
+    .await
     .map_err(fail)?)))
 }
 pub async fn serve(root: PortableRoot, port: Option<u16>) -> Result<()> {
