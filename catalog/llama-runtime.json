@@ -1,0 +1,26 @@
+{
+  "version": "b13393",
+  "source": "https://github.com/ggml-org/llama.cpp",
+  "bundles": {
+    "linux-x64-cpu": {
+      "filename": "llama-b13393-bin-ubuntu-x64.tar.gz",
+      "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13393/llama-b13393-bin-ubuntu-x64.tar.gz",
+      "sha256": "a1f258e484b67039655f90c7820751a160f9a1444819fad21622824c7d8fce73"
+    },
+    "windows-x64-cpu": {
+      "filename": "llama-b13393-bin-win-cpu-x64.zip",
+      "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13393/llama-b13393-bin-win-cpu-x64.zip",
+      "sha256": "4b506ea8f86827d57baccadaadb9f7ea0155e207f208c9b3676362d267d0fa30"
+    },
+    "linux-x64-vulkan": {
+      "filename": "llama-b13393-bin-ubuntu-vulkan-x64.tar.gz",
+      "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13393/llama-b13393-bin-ubuntu-vulkan-x64.tar.gz",
+      "sha256": "8fb23a94e857ede2b79fd8eae7fe4bd798f045bfd5ebf15a721ac6553a99010b"
+    },
+    "windows-x64-vulkan": {
+      "filename": "llama-b13393-bin-win-vulkan-x64.zip",
+      "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13393/llama-b13393-bin-win-vulkan-x64.zip",
+      "sha256": "cc45a39ce2a34b60147200273682a25448078ee6fbddb1f4b82553beba6017e2"
+    }
+  }
+}

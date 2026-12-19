@@ -78,7 +78,32 @@ impl PortableRoot {
     pub fn info(&self) -> StorageInfo {
         storage_info(&self.path)
     }
+    /// Hold a shared lease while any application process uses portable state.
+    pub fn session_lock(&self) -> Result<File> {
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(self.path.join("state/session.lock"))?;
+        file.try_lock_shared().map_err(|_| {
+            anyhow::anyhow!("Portable storage is being updated or prepared for removal")
+        })?;
+        Ok(file)
+    }
+    pub fn exclusive_lock(&self) -> Result<File> {
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(self.path.join("state/session.lock"))?;
+        file.try_lock()
+            .map_err(|_| anyhow::anyhow!("Close other Vijaya processes first"))?;
+        Ok(file)
+    }
     pub fn safe_remove(&self) -> Result<()> {
+        let _lease = self.exclusive_lock()?;
         let db = crate::store::Store::open(self)?;
         db.checkpoint()?;
         atomic_write(&self.path.join("state/clean"), b"clean")?;

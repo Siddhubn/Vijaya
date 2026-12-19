@@ -37,6 +37,7 @@ struct Process {
 }
 pub struct Runtime {
     pub root: PortableRoot,
+    embedding: bool,
     process: Mutex<Option<Process>>,
     client: Client<HttpConnector, Full<Bytes>>,
 }
@@ -44,8 +45,15 @@ impl Runtime {
     pub fn new(root: PortableRoot) -> Self {
         Self {
             root,
+            embedding: false,
             process: Mutex::new(None),
             client: Client::builder(TokioExecutor::new()).build_http(),
+        }
+    }
+    pub fn embedding(root: PortableRoot) -> Self {
+        Self {
+            embedding: true,
+            ..Self::new(root)
         }
     }
     fn binary(&self) -> Result<PathBuf> {
@@ -119,13 +127,48 @@ impl Runtime {
                 8192
             })
             .max(128);
-        // CPU is the reliable default. Explicit backend selection requires a matching runtime bundle.
-        let backend = std::env::var("VIJAYA_BACKEND").unwrap_or_else(|_| "cpu".into());
+        let requested = std::env::var("VIJAYA_BACKEND").unwrap_or_else(|_| "auto".into());
         anyhow::ensure!(
-            ["cpu", "cuda", "vulkan"].contains(&backend.as_str()),
+            ["auto", "cpu", "cuda", "vulkan"].contains(&requested.as_str()),
             "Invalid backend"
         );
-        if backend == "cuda" {
+        // Probe the installed runtime so GPU hardware alone never implies backend support.
+        let detected = if requested == "auto" {
+            let mut probe = Command::new(&binary);
+            probe.arg("--list-devices").kill_on_drop(true);
+            #[cfg(target_os = "linux")]
+            if let Some(dir) = binary.parent() {
+                let mut paths = vec![dir.to_path_buf()];
+                if let Some(old) = std::env::var_os("LD_LIBRARY_PATH") {
+                    paths.extend(std::env::split_paths(&old));
+                }
+                probe.env("LD_LIBRARY_PATH", std::env::join_paths(paths)?);
+            }
+            let output = tokio::time::timeout(Duration::from_secs(10), probe.output())
+                .await
+                .ok()
+                .and_then(|r| r.ok());
+            let text = output
+                .map(|o| {
+                    format!(
+                        "{}{}",
+                        String::from_utf8_lossy(&o.stdout),
+                        String::from_utf8_lossy(&o.stderr)
+                    )
+                    .to_lowercase()
+                })
+                .unwrap_or_default();
+            if text.contains("cuda0:") {
+                "cuda"
+            } else if text.contains("vulkan0:") {
+                "vulkan"
+            } else {
+                "cpu"
+            }
+        } else {
+            requested.as_str()
+        };
+        if detected == "cuda" {
             anyhow::ensure!(
                 h.gpus
                     .iter()
@@ -133,82 +176,123 @@ impl Runtime {
                 "CUDA unavailable"
             );
         }
-        let config = RuntimeConfig {
+        let mut backend = detected.to_owned();
+        let layers = m.metadata.block_count.unwrap_or(32).clamp(1, 1024) as u32;
+        let vram = h
+            .gpus
+            .iter()
+            .filter_map(|g| g.vram_bytes)
+            .max()
+            .unwrap_or(0);
+        let gpu_layers = if backend == "cpu" {
+            0
+        } else if vram == 0 {
+            layers
+        } else {
+            let usable = vram.saturating_sub(1024 * 1024 * 1024);
+            ((usable as f64 / (m.size_bytes as f64 * 1.2) * layers as f64) as u32).min(layers)
+        };
+        let mut config = RuntimeConfig {
             backend: backend.clone(),
             threads: h.cpu.threads.saturating_sub(1).max(1),
-            gpu_layers: if backend == "cpu" { 0 } else { 999 },
+            gpu_layers,
             context_tokens: context,
             batch_size: 256,
         };
         if let Some(mut old) = g.take() {
             let _ = old.child.kill().await;
         }
-        let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let port = listener.local_addr()?.port();
-        drop(listener);
-        let token = Uuid::new_v4().to_string();
-        let mut command = Command::new(binary);
-        command
-            .arg("--model")
-            .arg(self.root.resolve(&m.path)?)
-            .args([
-                "--host",
-                "127.0.0.1",
-                "--port",
-                &port.to_string(),
-                "--api-key",
-                &token,
-                "--ctx-size",
-                &context.to_string(),
-                "--threads",
-                &config.threads.to_string(),
-                "--n-gpu-layers",
-                &config.gpu_layers.to_string(),
-                "--batch-size",
-                &config.batch_size.to_string(),
-            ]);
-        if std::env::var("VIJAYA_VISION_MODEL").ok().as_deref() == Some(model_id) {
-            let projector =
-                std::env::var_os("VIJAYA_MMPROJ").context("Vision projector is not configured")?;
-            anyhow::ensure!(
-                std::path::Path::new(&projector).is_file(),
-                "Vision projector not found"
-            );
-            command.arg("--mmproj").arg(projector);
-        }
-        let mut child = command
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .context("Cannot start llama-server")?;
-        for _ in 0..600 {
-            if let Some(status) = child.try_wait()? {
-                anyhow::bail!("llama-server exited: {status}")
-            }
-            let req = Request::builder()
-                .uri(format!("http://127.0.0.1:{port}/health"))
-                .header("Authorization", format!("Bearer {token}"))
-                .body(Full::new(Bytes::new()))?;
-            if let Ok(Ok(r)) =
-                tokio::time::timeout(Duration::from_secs(2), self.client.request(req)).await
-            {
-                if r.status().is_success() {
-                    *g = Some(Process {
-                        child,
-                        model: model_id.into(),
-                        port,
-                        token: token.clone(),
-                        config,
-                    });
-                    return Ok((port, token));
+        loop {
+            let listener = TcpListener::bind("127.0.0.1:0").await?;
+            let port = listener.local_addr()?.port();
+            drop(listener);
+            let token = Uuid::new_v4().to_string();
+            let mut command = Command::new(&binary);
+            command
+                .arg("--model")
+                .arg(self.root.resolve(&m.path)?)
+                .args([
+                    "--host",
+                    "127.0.0.1",
+                    "--port",
+                    &port.to_string(),
+                    "--api-key",
+                    &token,
+                    "--ctx-size",
+                    &context.to_string(),
+                    "--threads",
+                    &config.threads.to_string(),
+                    "--n-gpu-layers",
+                    &config.gpu_layers.to_string(),
+                    "--batch-size",
+                    &config.batch_size.to_string(),
+                ]);
+            #[cfg(target_os = "linux")]
+            if let Some(dir) = binary.parent() {
+                let mut paths = vec![dir.to_path_buf()];
+                if let Some(existing) = std::env::var_os("LD_LIBRARY_PATH") {
+                    paths.extend(std::env::split_paths(&existing));
                 }
+                command.env("LD_LIBRARY_PATH", std::env::join_paths(paths)?);
             }
-            tokio::time::sleep(Duration::from_millis(500)).await;
+            if self.embedding {
+                command.args(["--embedding", "--pooling", "mean"]);
+            }
+            if !self.embedding
+                && std::env::var("VIJAYA_VISION_MODEL").ok().as_deref() == Some(model_id)
+            {
+                let projector = std::env::var_os("VIJAYA_MMPROJ")
+                    .context("Vision projector is not configured")?;
+                anyhow::ensure!(
+                    std::path::Path::new(&projector).is_file(),
+                    "Vision projector not found"
+                );
+                command.arg("--mmproj").arg(projector);
+            }
+            let mut child = command
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .kill_on_drop(true)
+                .spawn()
+                .context("Cannot start llama-server")?;
+            for _ in 0..600 {
+                if let Some(status) = child.try_wait()? {
+                    if backend != "cpu" {
+                        tracing::warn!("GPU runtime exited ({status}); retrying on CPU");
+                        break;
+                    }
+                    anyhow::bail!("llama-server exited: {status}")
+                }
+                let req = Request::builder()
+                    .uri(format!("http://127.0.0.1:{port}/health"))
+                    .header("Authorization", format!("Bearer {token}"))
+                    .body(Full::new(Bytes::new()))?;
+                if let Ok(Ok(r)) =
+                    tokio::time::timeout(Duration::from_secs(2), self.client.request(req)).await
+                {
+                    if r.status().is_success() {
+                        *g = Some(Process {
+                            child,
+                            model: model_id.into(),
+                            port,
+                            token: token.clone(),
+                            config,
+                        });
+                        return Ok((port, token));
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            let _ = child.kill().await;
+            if backend != "cpu" {
+                backend = "cpu".into();
+                config.backend = backend.clone();
+                config.gpu_layers = 0;
+                continue;
+            }
+            anyhow::bail!("Runtime startup timed out")
         }
-        let _ = child.kill().await;
-        anyhow::bail!("Runtime startup timed out")
     }
     pub async fn proxy(
         &self,

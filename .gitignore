@@ -18,3 +18,8 @@
 *.sqlite3*
 *.gguf
 .DS_Store
+/dist-portable/
+/build-portable/
+
+__pycache__/
+*.pyc
