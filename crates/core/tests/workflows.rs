@@ -55,6 +55,31 @@ fn model_import_verification_and_removal() {
         .unwrap()
         .is_empty());
 }
+
+#[test]
+fn portable_vision_configuration_copies_and_validates_projector() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = PortableRoot::open(tmp.path().join("drive")).unwrap();
+    let model = tmp.path().join("model.gguf");
+    let projector = tmp.path().join("projector.gguf");
+    gguf(&model);
+    fs::write(&projector, b"GGUF-projector-test-content").unwrap();
+    let imported = registry::import(&root, &model, None).unwrap();
+    vijaya_core::vision::configure(&root, &imported.id, &projector).unwrap();
+    let copy = vijaya_core::vision::projector(&root, &imported.id)
+        .unwrap()
+        .unwrap();
+    assert!(copy.starts_with(&root.path));
+    fs::remove_file(projector).unwrap();
+    assert!(copy.is_file());
+    registry::rename(&root, &imported.id, "My model").unwrap();
+    assert_eq!(
+        registry::get(&Store::open(&root).unwrap(), &imported.id)
+            .unwrap()
+            .name,
+        "My model"
+    );
+}
 #[test]
 fn local_knowledge_and_profile() {
     let tmp = tempfile::tempdir().unwrap();

@@ -1,0 +1,110 @@
+use std::{
+    fs,
+    io::{Read, Write},
+};
+use vijaya_core::{
+    backup::{self, ExportKind},
+    developer, rag, registry, PortableRoot, Store,
+};
+
+#[test]
+fn docx_ingestion_extracts_entities_and_paragraphs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = PortableRoot::open(tmp.path().join("drive")).unwrap();
+    let file = tmp.path().join("notes.docx");
+    let mut zip = zip::ZipWriter::new(fs::File::create(&file).unwrap());
+    zip.start_file(
+        "word/document.xml",
+        zip::write::SimpleFileOptions::default(),
+    )
+    .unwrap();
+    zip.write_all(br#"<w:document xmlns:w="urn:word"><w:body><w:p><w:r><w:t>Bicycle &amp; library</w:t></w:r></w:p><w:p><w:r><w:t>Second paragraph</w:t></w:r></w:p></w:body></w:document>"#).unwrap();
+    zip.finish().unwrap();
+    rag::ingest(&root, &file).unwrap();
+    let matches = rag::retrieve(&root, "bicycle library", 4).unwrap();
+    assert_eq!(matches.len(), 1);
+    assert!(matches[0].content.contains("Bicycle & library"));
+    assert_eq!(matches[0].source_name, "notes.docx");
+}
+
+#[test]
+fn conversations_and_exports_keep_private_data_separate() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = PortableRoot::open(tmp.path().join("drive")).unwrap();
+    let store = Store::open(&root).unwrap();
+    let c = store.create_conversation("Private title", None).unwrap();
+    store
+        .add_message(&c.id, "user", "private-marker-923")
+        .unwrap();
+    store.rename_conversation(&c.id, "Renamed").unwrap();
+    assert_eq!(
+        store.search_conversations("marker-923").unwrap()[0].id,
+        c.id
+    );
+    assert!(store.delete_all_conversations(false).is_err());
+    let doc = tmp.path().join("notes.txt");
+    fs::write(&doc, "Knowledge about bicycles").unwrap();
+    rag::ingest(&root, &doc).unwrap();
+    let knowledge = tmp.path().join("knowledge.zip");
+    backup::export(&root, &knowledge, ExportKind::Knowledge).unwrap();
+    let mut zip = zip::ZipArchive::new(fs::File::open(knowledge).unwrap()).unwrap();
+    for i in 0..zip.len() {
+        let mut file = zip.by_index(i).unwrap();
+        let mut text = String::new();
+        file.read_to_string(&mut text).unwrap();
+        assert!(!text.contains("private-marker-923"));
+    }
+    let full = tmp.path().join("full.zip");
+    backup::export(&root, &full, ExportKind::Full).unwrap();
+    let restored = tmp.path().join("restored");
+    backup::restore(&full, &restored).unwrap();
+    let restored_root = PortableRoot::existing(&restored).unwrap();
+    assert_eq!(
+        Store::open(&restored_root)
+            .unwrap()
+            .conversations()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(backup::restore(&full, &restored).is_err());
+    let zip = zip::ZipArchive::new(fs::File::open(full).unwrap()).unwrap();
+    assert!(zip.file_names().any(|n| n == "state/vijaya.sqlite3"));
+    assert!(store.delete_all_conversations(true).unwrap() == 1);
+}
+
+#[test]
+fn identity_recovery_rejects_a_different_drive() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("drive");
+    let root = PortableRoot::open(&path).unwrap();
+    fs::rename(&path, tmp.path().join("unmounted")).unwrap();
+    assert!(root.validate_identity().is_err());
+    fs::create_dir_all(path.join("state")).unwrap();
+    fs::write(path.join("state/device-id"), "different").unwrap();
+    assert!(Store::open(&root).is_err());
+    fs::remove_dir_all(&path).unwrap();
+    fs::rename(tmp.path().join("unmounted"), &path).unwrap();
+    root.validate_identity().unwrap();
+    Store::open(&root).unwrap().checkpoint().unwrap();
+}
+
+#[test]
+fn developer_context_skips_secrets_and_build_outputs() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("main.rs"), "fn main() {}").unwrap();
+    fs::write(tmp.path().join(".env"), "SECRET=hidden").unwrap();
+    fs::create_dir(tmp.path().join("target")).unwrap();
+    fs::write(tmp.path().join("target/output.txt"), "build-marker").unwrap();
+    let context = developer::context(tmp.path(), false).unwrap();
+    assert!(context.contains("fn main"));
+    assert!(!context.contains("hidden") && !context.contains("build-marker"));
+}
+
+#[test]
+fn model_alias_is_validated() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = PortableRoot::open(tmp.path()).unwrap();
+    assert!(registry::rename(&root, "missing", " ").is_err());
+    assert!(registry::rename(&root, "missing", "Name").is_err());
+}

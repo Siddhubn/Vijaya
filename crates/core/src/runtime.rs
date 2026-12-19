@@ -87,6 +87,13 @@ impl Runtime {
         }
         Ok(())
     }
+    pub async fn process_id(&self) -> Option<u32> {
+        self.process
+            .lock()
+            .await
+            .as_ref()
+            .and_then(|p| p.child.id())
+    }
     pub async fn status(&self) -> serde_json::Value {
         let mut g = self.process.lock().await;
         if let Some(p) = g.as_mut() {
@@ -238,16 +245,10 @@ impl Runtime {
             if self.embedding {
                 command.args(["--embedding", "--pooling", "mean"]);
             }
-            if !self.embedding
-                && std::env::var("VIJAYA_VISION_MODEL").ok().as_deref() == Some(model_id)
-            {
-                let projector = std::env::var_os("VIJAYA_MMPROJ")
-                    .context("Vision projector is not configured")?;
-                anyhow::ensure!(
-                    std::path::Path::new(&projector).is_file(),
-                    "Vision projector not found"
-                );
-                command.arg("--mmproj").arg(projector);
+            if !self.embedding {
+                if let Some(projector) = crate::vision::projector(&self.root, model_id)? {
+                    command.arg("--mmproj").arg(projector);
+                }
             }
             let mut child = command
                 .stdin(Stdio::null())

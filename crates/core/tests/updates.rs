@@ -134,3 +134,54 @@ fn portable_archive_accepts_dependency_notice_names() {
     )
     .unwrap();
 }
+
+#[test]
+fn runtime_only_update_and_rollback_keep_application() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = PortableRoot::open(tmp.path()).unwrap();
+    write(&root.path.join("app/keep"), b"application");
+    write(
+        &root.path.join("runtime/linux-x64/llama-server"),
+        b"old runtime",
+    );
+    let base = root.path.join("state/updates");
+    let staged = base.join("staged");
+    let runtime = staged.join("runtime/linux-x64/llama-server");
+    write(&runtime, b"new runtime");
+    let mut files = BTreeMap::new();
+    files.insert(
+        "runtime/linux-x64/llama-server".into(),
+        checksum(&runtime).unwrap(),
+    );
+    let manifest = ReleaseManifest {
+        product: "Vijaya".into(),
+        version: "0.1.0".into(),
+        platform: "linux-x64-cpu".into(),
+        runtime_version: "test-new".into(),
+        files,
+    };
+    write(
+        &staged.join("release-manifest.json"),
+        &serde_json::to_vec(&manifest).unwrap(),
+    );
+    write(&base.join("pending"), b"install");
+    update::apply_pending(&root.path).unwrap();
+    assert_eq!(
+        fs::read(root.path.join("app/keep")).unwrap(),
+        b"application"
+    );
+    assert_eq!(
+        fs::read(root.path.join("runtime/linux-x64/llama-server")).unwrap(),
+        b"new runtime"
+    );
+    update::request_rollback(&root).unwrap();
+    update::apply_pending(&root.path).unwrap();
+    assert_eq!(
+        fs::read(root.path.join("runtime/linux-x64/llama-server")).unwrap(),
+        b"old runtime"
+    );
+    assert_eq!(
+        fs::read(root.path.join("app/keep")).unwrap(),
+        b"application"
+    );
+}
