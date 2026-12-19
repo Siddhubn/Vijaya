@@ -10,7 +10,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument("directory", type=Path)
 parser.add_argument("output", type=Path)
 args = parser.parse_args()
-manifest = json.loads((args.directory / "release-manifest.json").read_text())
+manifest = json.loads((args.directory / "release-manifest.json").read_text(encoding="utf-8"))
 with zipfile.ZipFile(args.output, "x", compression=zipfile.ZIP_DEFLATED, compresslevel=6,
                      strict_timestamps=False) as archive:
     for file in sorted(args.directory.rglob("*")):

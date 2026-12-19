@@ -45,8 +45,8 @@ for directory in (root / "apps/desktop/node_modules").glob("*"):
         meta = package_dir / "package.json"
         if not meta.is_file():
             continue
-        info = json.loads(meta.read_text())
+        info = json.loads(meta.read_text(encoding="utf-8"))
         name = info["name"].replace("/", "__") + "-" + info["version"]
         collect(package_dir, args.output / "npm" / name)
         index.append({"name": name, "license": info.get("license"), "repository": info.get("repository")})
-(args.output / "index.json").write_text(json.dumps(index, indent=2) + "\n")
+(args.output / "index.json").write_text(json.dumps(index, indent=2) + "\n", encoding="utf-8")
