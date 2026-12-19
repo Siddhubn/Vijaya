@@ -1,7 +1,9 @@
 use crate::storage::{PortableRoot, StorageInfo};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{fs, process::Command};
+#[cfg(target_os = "linux")]
+use std::fs;
+use std::process::Command;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct Cpu {
