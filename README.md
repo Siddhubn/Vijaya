@@ -19,14 +19,18 @@
 - GGUF import, checksum verification, model catalog and management
 - Local llama.cpp inference, streaming chat and vision input for compatible models
 - Desktop workspace, CLI and authenticated loopback API
-- Persistent conversations, local document retrieval and optional embedding models
+- Persistent, searchable conversations with rename, export, regeneration and deletion
+- Markdown and code highlighting, local file attachments and Developer Mode
+- Local PDF, DOCX, text and code retrieval with optional embedding models
+- Configurable vision projectors, task-based recommendations and resource benchmarks
+- Config, conversation, knowledge and full backup exports with full-backup restore
 - Storage diagnostics, host-specific benchmarks and staged portable updates
 
 ## Getting started
 
 Download the portable ZIP for your OS from the repository’s Releases page when available. Extract the entire `Vijaya` directory to your drive, then run `Vijaya` on Linux or `Vijaya.exe` on Windows. The bundled CPU runtime works offline. Import a compatible GGUF model to begin chatting. The portable directory must be writable.
 
-Linux desktop use requires WebKitGTK 4.1 and the usual system desktop libraries. Windows requires the WebView2 runtime. PDF indexing requires `pdftotext` on the host. Vision models also require a matching projector. Set `VIJAYA_VISION_MODEL` to the registry ID and `VIJAYA_MMPROJ` to the projector path before starting Vijaya.
+Linux desktop use requires WebKitGTK 4.1 and the usual system desktop libraries. Windows requires the WebView2 runtime. PDF indexing requires `pdftotext` on the host. Vision models require their matching GGUF projector. Configure the model and projector in Settings, or run `./Vijaya vision MODEL_ID /path/to/mmproj.gguf`. Vijaya copies the projector to portable storage. The legacy `VIJAYA_VISION_MODEL` and `VIJAYA_MMPROJ` environment variables remain supported for development.
 
 Pass arguments to the launcher to use the CLI.
 
@@ -38,7 +42,23 @@ Pass arguments to the launcher to use the CLI.
 ./Vijaya knowledge add /path/to/document.txt
 ```
 
-Select an embedding GGUF in Settings or with `config --embedding-model MODEL_ID`, then reindex knowledge. Without an embedding model, retrieval uses keyword search. Online catalog, downloads and updates can be enabled in Settings. Updates stage verified releases and apply on the next launcher start. The previous application and runtime can be restored through rollback.
+Select an embedding GGUF in Settings or with `config --embedding-model MODEL_ID`, then reindex knowledge. Without an embedding model, retrieval uses keyword search. Online catalog, downloads and updates can be enabled in Settings. Updates stage verified releases and apply on the next launcher start. The previous application and runtime can be restored through rollback. Runtime-only updates and verified model replacements have separate controls. Model replacement keeps the old model and conversations.
+
+## Backup and developer tools
+
+```sh
+./Vijaya backup knowledge /path/outside/drive/knowledge.zip
+./Vijaya backup full /path/outside/drive/full.zip
+./Vijaya restore /path/outside/drive/full.zip /path/to/new-directory
+./Vijaya developer /path/to/project
+./Vijaya developer /path/to/project --diff
+./Vijaya recommend --task coding
+./Vijaya model benchmark MODEL_ID
+```
+
+Restore always creates a new directory. Full backups contain private conversations, models and configuration. Keep them secure. Knowledge exports exclude conversations. Runtime memory measurements are best effort. NVIDIA VRAM is reported when the driver exposes per-process usage.
+
+The curated catalog lives in `catalog/models.json`. A portable override can be placed at `config/model-catalog.json`. Catalog downloads are checked against the source repository's SHA-256. Review the provider and license before using a model.
 
 ## Local API
 
@@ -65,7 +85,7 @@ mkdir -p dist-portable
 python3 scripts/archive_portable.py build-portable/Vijaya dist-portable/Vijaya-v0.1.0-linux-x64.zip
 ```
 
-Use `windows-x64-cpu` on Windows, or a Vulkan platform from [the runtime catalog](catalog/llama-runtime.json) for a GPU-enabled build. Build output directories must be new. Models and personal data are never included in the bundle. Tagged releases matching the Cargo version are built by the portable release workflow.
+Use `windows-x64-cpu` on Windows, or a Vulkan platform from [the runtime catalog](catalog/llama-runtime.json) for a GPU-enabled build. Build output directories must be new. Models and personal data are never included in the bundle. Tagged releases matching the Cargo version are built by the portable release workflow. The workflow signs artifact provenance with GitHub OIDC and verifies it with `gh attestation verify FILE --repo Siddhubn/Vijaya`. This does not provide Windows Authenticode signing.
 
 For development, `VIJAYA_ROOT` selects the data directory and `VIJAYA_LLAMA_SERVER` can point to a compatible local server. Start the desktop app with `npm --prefix apps/desktop run tauri dev`.
 
