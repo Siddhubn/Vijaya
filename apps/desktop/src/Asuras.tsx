@@ -31,7 +31,7 @@ export default function Asuras({models}:{models:{id:string;name:string}[]}){
  const [toolName,setToolName]=useState(''),[toolBase,setToolBase]=useState('fs.stat'),[toolDescription,setToolDescription]=useState(''),[toolFixture,setToolFixture]=useState('{"args":{"text":"hello"},"expected":5}');
  const [pruneBefore,setPruneBefore]=useState(()=>new Date(Date.now()-30*86400000).toISOString()),[prunePreview,setPrunePreview]=useState<Row|null>(null);
  const [expiry,setExpiry]=useState('');
- const [criteria,setCriteria]=useState('');
+ const [criteria,setCriteria]=useState(''),[modelInfo,setModelInfo]=useState<Row|null>(null);
  const [format,setFormat]=useState('markdown'),[shared,setShared]=useState<Row[]>([]),[audit,setAudit]=useState<Row|null>(null);
  const [mode,setMode]=useState('live'),[urls,setUrls]=useState(''),[skillId,setSkillId]=useState(''),[delegates,setDelegates]=useState<string[]>([]),[skills,setSkills]=useState<Row[]>([]);
  const [chatDocs,setChatDocs]=useState<Row[]>([]),[mentions,setMentions]=useState<string[]>([]);
@@ -42,7 +42,7 @@ export default function Asuras({models}:{models:{id:string;name:string}[]}){
  const [exportPath,setExportPath]=useState(''),[exportId,setExportId]=useState(''),[running,setRunning]=useState('');
  async function guard(fn:()=>Promise<void>){setError('');setNotice('');setBusy(true);try{await fn()}catch(e){setError(String(e))}finally{setBusy(false)}}
  async function refresh(){const st=await api('status');setStatus(st);if(st.enabled){const a=await api('agents');setAgents(a);if(!selected&&a.length)setSelected(a.find((x:Row)=>x.is_primary&&x.status==='active')?.id||a[0].id)}}
- async function loadAgent(id:string){if(!id){setDetails(null);return}const a=await api('agent',{id});setDetails(a);setResources(a.status==='active'?await api('resources',{agent_id:id}):[]);setThreads(a.status==='active'?await api('threads',{agent_id:id}):[]);setSkills(a.status==='active'?await api('skill.list',{agent_id:id}):[]);setCustomTools(a.status==='active'?await api('custom-tool.list',{agent_id:id}):[]);setTaskTools([]);setAvailableArtifacts(a.status==='active'?await api('artifact.available',{agent_id:id}):[]);setChatDocs(a.status==='active'?await api('knowledge.available',{agent_id:id}):[]);setMentions([]);setTaskArtifacts([]);setSkillId('');setDelegates([]);setDocIds([]);if(a.status==='active')setDocuments(await api('knowledge.documents'));setChosen([]);setCid('');setChat([]);setReply('')}
+ async function loadAgent(id:string){if(!id){setDetails(null);return}const a=await api('agent',{id});setDetails(a);setResources(a.status==='active'?await api('resources',{agent_id:id}):[]);setThreads(a.status==='active'?await api('threads',{agent_id:id}):[]);setSkills(a.status==='active'?await api('skill.list',{agent_id:id}):[]);setCustomTools(a.status==='active'?await api('custom-tool.list',{agent_id:id}):[]);setTaskTools([]);setModelInfo(null);setAvailableArtifacts(a.status==='active'?await api('artifact.available',{agent_id:id}):[]);setChatDocs(a.status==='active'?await api('knowledge.available',{agent_id:id}):[]);setMentions([]);setTaskArtifacts([]);setSkillId('');setDelegates([]);setDocIds([]);if(a.status==='active')setDocuments(await api('knowledge.documents'));setChosen([]);setCid('');setChat([]);setReply('')}
  async function loadTab(t:string,id=selected){setDetail(null);setItems([]);if(!status.enabled)return;
   const ops:Record<string,string>={'Runs':'runs','Approvals':'approvals','Artifacts':'artifacts','Routines':'routine.list','Memory':'memory.all','Skills':'skill.list','Inbox':'notifications'};
   if(ops[t]&&(!['Memory','Skills'].includes(t)||id))setItems(await api(ops[t],{agent_id:id}));
@@ -75,7 +75,7 @@ export default function Asuras({models}:{models:{id:string;name:string}[]}){
     <div className="inline"><label>Language<input value={profile.language} onChange={e=>setProfile({...profile,language:e.target.value})}/></label><label>Tone<input value={profile.tone} onChange={e=>setProfile({...profile,tone:e.target.value})}/></label></div>
     <label>Avatar color<select value={profile.color} onChange={e=>setProfile({...profile,color:e.target.value})}>{['red','blue','green','purple','amber'].map(c=><option key={c}>{c}</option>)}</select></label>
     <label>Starter requests, one per line<textarea value={profile.starters.join('\n')} onChange={e=>setProfile({...profile,starters:e.target.value.split('\n')})}/></label>
-    <label>Model<select value={profile.model_mode==='pinned'?profile.variant_id||'':'inherit'} onChange={e=>setProfile({...profile,model_mode:e.target.value==='inherit'?'inherit':'pinned',variant_id:e.target.value==='inherit'?null:e.target.value})}><option value="inherit">Inherit active model</option>{models.map(m=><option key={m.id} value={m.id}>{m.name}</option>)}</select></label>
+    <label>Model<select value={profile.model_mode==='pinned'?profile.variant_id||'':profile.model_mode} onChange={e=>setProfile({...profile,model_mode:['inherit','auto'].includes(e.target.value)?e.target.value:'pinned',variant_id:['inherit','auto'].includes(e.target.value)?null:e.target.value})}><option value="inherit">Inherit active model</option><option value="auto">Automatically select a probed model</option>{models.map(m=><option key={m.id} value={m.id}>{m.name}</option>)}</select></label>
     <div className="actions"><button className="primary" disabled={busy||!name.trim()||!profile.brief.trim()} onClick={()=>void guard(save)}>{editing?'Save revision':'Create agent'}</button>{editing&&<button onClick={()=>{setEditing(false);setName('');setProfile({...blank})}}>Cancel edit</button>}</div>
    </section>
    {details&&<section><h3>{details.name}</h3><p>{parse(details.profile_json).brief}</p><p>Revision {details.revision} · {details.status}</p><div className="actions">
@@ -85,6 +85,7 @@ export default function Asuras({models}:{models:{id:string;name:string}[]}){
    </div></section>}
   </>}
   {tab==='Desk'&&selected&&details?.status==='active'&&<>
+   <section><h3>Model selection</h3><button disabled={busy} onClick={()=>void guard(async()=>setModelInfo(await api('model.resolve',{agent_id:selected})))}>Inspect model selection</button>{modelInfo&&<pre>{JSON.stringify(modelInfo,null,2)}</pre>}</section>
    <section><h3>Directory grants</h3><p>Grant read-only access to one specific directory for this agent. Hidden files and unsafe paths are excluded.</p>
     {!status.filesystem&&<p>Filesystem tools are unavailable on this host.</p>}
     <div className="inline"><input aria-label="Directory path" placeholder="Absolute directory path" value={path} onChange={e=>setPath(e.target.value)}/><button disabled={busy||!path||!status.filesystem} onClick={()=>{if(confirm('Grant this agent read access to '+path+'?'))void guard(async()=>{await mutate('grant',{agent_id:selected,path,confirm:true});setPath('')})}}>Grant read access</button></div>
