@@ -235,12 +235,31 @@ pub(super) fn tool(
             let f = open_scoped(&dir, rel, false, &identity)?;
             ensure!(f.metadata()?.is_file(), "Not a regular file");
             let is_docx = rel.to_ascii_lowercase().ends_with(".docx");
-            let limit = if is_docx { 8 * 1024 * 1024 } else { MAX_TEXT };
+            let is_pdf = rel.to_ascii_lowercase().ends_with(".pdf");
+            let limit = if is_docx || is_pdf {
+                8 * 1024 * 1024
+            } else {
+                MAX_TEXT
+            };
             let mut bytes = Vec::new();
             f.take((limit + 1) as u64).read_to_end(&mut bytes)?;
             ensure!(bytes.len() <= limit, "File exceeds read limit");
             let hash = digest(&bytes);
-            let text = if is_docx {
+            let text = if is_pdf {
+                use std::io::{Seek, SeekFrom};
+                // Reuse the verified handle so the input cannot be swapped by name.
+                let mut input = open_scoped(&dir, rel, false, &identity)?;
+                input.seek(SeekFrom::Start(0))?;
+                // Check the reopened handle against the bytes used for provenance.
+                let mut check = Vec::new();
+                input
+                    .by_ref()
+                    .take((limit + 1) as u64)
+                    .read_to_end(&mut check)?;
+                ensure!(digest(&check) == hash, "PDF changed during read");
+                input.seek(SeekFrom::Start(0))?;
+                sandbox::pdf_text(input)?
+            } else if is_docx {
                 crate::rag::docx_text_reader(std::io::Cursor::new(bytes))?
             } else {
                 String::from_utf8(bytes).context("File is not UTF-8 text")?

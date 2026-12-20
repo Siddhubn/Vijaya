@@ -1,6 +1,6 @@
 # Asuras implementation ledger
 
-Status as of 20 December 2026. This is an alpha implementation. **The P0 release gate is open.** A feature being present in code does not establish acceptance on every supported host. The original specification is in [context-pack](context-pack/README.md).
+Status as of 21 December 2026. This is an alpha implementation. **The P0 release gate is open.** A feature being present in code does not establish acceptance on every supported host. The original specification is in [context-pack](context-pack/README.md).
 
 ## Requirements
 
@@ -10,7 +10,7 @@ Status as of 20 December 2026. This is an alpha implementation. **The P0 release
 | AS-02 | Partial | Shared local generation lease, host/model checks and capability probe. Conservative context budgeting, typed planning schemas and inference elapsed-time events added. Peak resource sampling and full backend evaluation remain. |
 | AS-03 | Partial | Persistent agent chat, replies, text/image input, search, regeneration and task revision. Full typed mentions, chat export and clarification flow remain. |
 | AS-04 | Partial | Bounded structured plans, validation, one repair, checkpoints, pause/cancel/retry, reports and provenance. Adaptive replanning and full objective verification remain. |
-| AS-05 | Partial | Scoped list/read/search, CSV, staged edits, local knowledge, calculation and optional isolated Python tests. Scoped DOCX, file stat and checksum added. Git status/diff/log and direct PDF extraction remain. Real sandbox execution is unverified. |
+| AS-05 | Partial | Scoped list/read/search, CSV, staged edits, local knowledge, calculation and optional isolated Python tests. Scoped DOCX, file stat and checksum added. Direct PDF extraction uses the optional Linux sandbox and pdftotext. Git status/diff/log and Windows PDF extraction remain. Real sandbox execution is unverified. |
 | AS-06 | Partial | Built-in tool descriptions, scoped JSON planning schemas and policy dispatch, opt-in exact-URL HTTPS retrieval. Extensible registry and MCP/connectors remain. |
 | AS-07 | Partial | Per-agent approved memory, suggestions, correction and forgetting; document grants. Explicit shared fact grants, expiry, search, export and private reset added. Full acceptance remains. |
 | AS-08 | Partial | Bounded sequential delegated tasks with permission intersection and linked results. Explicit artifact grants, task inputs and bounded delegated handoff added. Full graph acceptance remains. |
