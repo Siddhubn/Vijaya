@@ -738,7 +738,7 @@ fn delete_agent(s: &Store, root: &PortableRoot, v: &Value) -> Result<Value> {
     let tx = s.conn.unchecked_transaction()?;
     let preview = deletion_preview(s, agent)?;
     ensure!(preview["token"] == v["token"], "Deletion preview changed");
-    let blocked:i64=s.conn.query_row("SELECT count(*) FROM asura_runs r JOIN asura_tasks t ON t.id=r.task_id WHERE t.agent_id=?1 AND (r.status IN ('queued','preparing','planning','running','verifying','paused','planned') OR EXISTS(SELECT 1 FROM asura_effects e WHERE e.run_id=r.id AND e.state IN ('dispatched','uncertain')))",[agent],|r|r.get(0))?;
+    let blocked:i64=s.conn.query_row("SELECT count(*) FROM asura_runs r JOIN asura_tasks t ON t.id=r.task_id WHERE t.agent_id=?1 AND (r.status IN ('queued','preparing','planning','running','verifying','paused','planned','awaiting_clarification') OR EXISTS(SELECT 1 FROM asura_effects e WHERE e.run_id=r.id AND e.state IN ('dispatched','uncertain')))",[agent],|r|r.get(0))?;
     ensure!(
         blocked == 0,
         "Resolve active runs and uncertain effects first"
@@ -965,7 +965,7 @@ pub async fn dispatch(root: &PortableRoot, rt: &Runtime, op: &str, v: Value) -> 
             let run=field(&v,"id",100)?;
             let (from,to)=match op {"pause"=>("running","paused"),"cancel"=>("","cancelled"),"start"=>("planned","queued"),_=>("paused","queued")};
             if op=="cancel" {
-                let n=s.conn.execute("UPDATE asura_runs SET status='cancelled',updated_at=?1 WHERE id=?2 AND status IN ('queued','preparing','planning','running','paused','planned','blocked','interrupted')",params![now(),run])?;
+                let n=s.conn.execute("UPDATE asura_runs SET status='cancelled',updated_at=?1 WHERE id=?2 AND status IN ('queued','preparing','planning','running','paused','planned','blocked','interrupted','awaiting_clarification')",params![now(),run])?;
                 ensure!(n==1,"Run is terminal");event(&s,Some(run),None,"cancelled",json!({}))?;
             } else if op=="pause" {
                 let n=s.conn.execute("UPDATE asura_runs SET status='paused',updated_at=?1 WHERE id=?2 AND status IN ('preparing','planning','running')",params![now(),run])?;
@@ -986,7 +986,7 @@ pub async fn dispatch(root: &PortableRoot, rt: &Runtime, op: &str, v: Value) -> 
             let (agent,res,del,urls,docs,skill,status,updated,mode,format):(String,String,String,String,String,Option<String>,String,String,String,String)=s.conn.query_row(
               "SELECT t.agent_id,t.resources_json,t.delegates_json,t.urls_json,t.documents_json,t.skill_id,r.status,r.updated_at,t.mode,coalesce((SELECT format FROM asura_task_outputs WHERE task_id=t.id),'markdown') FROM asura_runs r JOIN asura_tasks t ON t.id=r.task_id WHERE r.id=?1 AND r.parent_id IS NULL",
               [run],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?,r.get(8)?,r.get(9)?)))?;
-            ensure!(updated==expected && ["queued","preparing","planning","running","paused","planned"].contains(&status.as_str()),"Run changed");
+            ensure!(updated==expected && ["queued","preparing","planning","running","paused","planned","awaiting_clarification"].contains(&status.as_str()),"Run changed");
             let urls:Value=serde_json::from_str(&urls)?;
             if urls.as_array().is_some_and(|a|!a.is_empty()){ensure!(v["web_confirm"]==true,"Confirm online URLs for revised task");}
             let job=submit(&s,&json!({"agent_id":agent,"objective":objective,"resources":serde_json::from_str::<Value>(&res)?,
@@ -1130,7 +1130,7 @@ pub async fn dispatch(root: &PortableRoot, rt: &Runtime, op: &str, v: Value) -> 
             s.set_setting("asuras.background","false")?;
             s.set_setting("asuras.network","false")?;
             s.conn.execute("UPDATE asura_routines SET enabled=0",[])?;
-            s.conn.execute("UPDATE asura_runs SET status='cancelled',updated_at=?1 WHERE status IN ('queued','preparing','planning','running','paused','planned')",[now()])?;
+            s.conn.execute("UPDATE asura_runs SET status='cancelled',updated_at=?1 WHERE status IN ('queued','preparing','planning','running','paused','planned','awaiting_clarification')",[now()])?;
             Ok(json!({"stopped":true,"background":false}))
         },
         "model.reset-probe"=>{ensure!(v["confirm"]==true,"Confirm re-evaluation");s.conn.execute("DELETE FROM asura_model_evaluations",[])?;Ok(json!({"reset":true}))},
@@ -1900,6 +1900,24 @@ mod execution_tests {
             .as_str()
             .unwrap()
             .into()
+    }
+    #[tokio::test]
+    async fn clarification_waits_for_user_without_producing_artifact() {
+        let (_tmp, root, s) = setup();
+        let a = agent(&s, "Planner");
+        let job = submit(
+            &s,
+            &json!({"agent_id":a,"objective":"Prepare a report"}),
+            None,
+        )
+        .unwrap();
+        let run = job["run_id"].as_str().unwrap();
+        let m = model(&[
+            r#"{"steps":[{"key":"ask","tool":"user.clarify","args":{"question":"Which period?"},"depends_on":[]}]}"#,
+        ]);
+        let result = execute_with(&root, &m, run).await.unwrap();
+        assert_eq!(result["status"], "awaiting_clarification");
+        assert_eq!(result["question"], "Which period?");
     }
     #[tokio::test]
     async fn plan_review_and_execution_use_one_provider() {

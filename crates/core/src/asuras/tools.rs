@@ -14,6 +14,7 @@ pub const NAMES: &[&str] = &[
     "csv.inspect",
     "math.calculate",
     "memory.propose",
+    "user.clarify",
     "web.fetch",
     "knowledge.query",
     "artifact.read",
@@ -91,6 +92,10 @@ pub fn plan_schema(
             json!({"operation":{"type":"string","enum":["sum","mean","min","max"]},"values":{"type":"array","items":{"type":"number"}}}),
             &["operation", "values"],
         ),
+    );
+    add(
+        "user.clarify",
+        object(json!({"question":string}), &["question"]),
     );
     add("memory.propose", object(json!({"body":string}), &["body"]));
     if !urls.is_empty() {
@@ -224,6 +229,15 @@ pub fn manifest() -> Value {
             "compute",
             "none",
             "safe",
+            5,
+            false,
+        ),
+        (
+            "user.clarify",
+            &["question"][..],
+            "ask",
+            "user",
+            "manual",
             5,
             false,
         ),
