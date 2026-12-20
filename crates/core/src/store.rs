@@ -34,7 +34,7 @@ impl Store {
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=DELETE;")?;
         let initial: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        let _migration_lock = if initial < 4 {
+        let _migration_lock = if initial < 5 {
             let file = std::fs::OpenOptions::new()
                 .create(true)
                 .truncate(false)
@@ -47,8 +47,8 @@ impl Store {
             None
         };
         let version: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        anyhow::ensure!(version <= 4, "Database was created by a newer version");
-        if (1..4).contains(&version) {
+        anyhow::ensure!(version <= 5, "Database was created by a newer version");
+        if (1..5).contains(&version) {
             let backup = root
                 .path
                 .join("backups")
@@ -74,6 +74,11 @@ impl Store {
         if version < 4 {
             let tx = conn.transaction()?;
             tx.execute_batch(include_str!("../../../migrations/004_asuras_outputs.sql"))?;
+            tx.commit()?;
+        }
+        if version < 5 {
+            let tx = conn.transaction()?;
+            tx.execute_batch(include_str!("../../../migrations/005_routine_limits.sql"))?;
             tx.commit()?;
         }
         Ok(Self { conn })

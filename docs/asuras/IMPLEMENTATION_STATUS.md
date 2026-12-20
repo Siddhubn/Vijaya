@@ -15,7 +15,7 @@ Status as of 21 December 2026. This is an alpha implementation. **The P0 release
 | AS-07 | Partial | Per-agent approved memory, suggestions, correction and forgetting; document grants. Explicit shared fact grants, expiry, search, export and private reset added. Full acceptance remains. |
 | AS-08 | Partial | Bounded sequential delegated tasks with permission intersection and linked results. Explicit artifact grants, task inputs and bounded delegated handoff added. Full graph acceptance remains. |
 | AS-09 | Partial | Text skill drafts, from-run creation, validation, approval, import/export and revisions. Assignment, rollback and optional deterministic calculation fixtures added. Broader fixture execution remains. |
-| AS-10 | Partial | Manual, interval, once, cron and file routines, revision-checked editing and deletion, opt-in desktop background, deduplication and missed events. Full limits and proactive suggestion acceptance remain. |
+| AS-10 | Partial | Manual, interval, once, cron and file routines, revision-checked editing and deletion, opt-in desktop background, deduplication and missed events. Pinned skills, output formats, manual runs and daily limits added. Proactive suggestion acceptance remains. |
 | AS-11 | Partial | Bound one-use approvals, staged file changes, export and optional isolated test, stop-all and effect reconciliation. Full safe eject and host isolation acceptance remain. |
 | AS-12 | Partial | Markdown, JSON, CSV and diff reports with validation, hashes, provenance, preview and approved export. Office exporters and Pages are optional or P1. |
 | AS-13 | Partial | Text and local vision chat inputs, labeled desktop controls. Full accessibility audit and local speech are outstanding. |

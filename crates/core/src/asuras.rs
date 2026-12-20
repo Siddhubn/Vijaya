@@ -609,8 +609,30 @@ fn routine(s: &Store, v: &Value) -> Result<Value> {
         timestamp + seconds
     };
     ensure!(due > timestamp, "Schedule must be in the future");
+    let skill = v["skill_id"].as_str();
+    if let Some(skill) = skill {
+        let _: String = s
+            .conn
+            .query_row(
+                "SELECT id FROM asura_skills WHERE id=?1 AND agent_id=?2 AND status='approved'",
+                params![skill, agent],
+                |r| r.get(0),
+            )
+            .context("Select an approved skill for this agent")?;
+    }
+    let limit = v["daily_limit"].as_i64().unwrap_or(10);
+    ensure!((1..=100).contains(&limit), "Invalid daily limit");
+    let format = v["format"].as_str().unwrap_or("markdown");
+    ensure!(
+        ["markdown", "json", "csv", "diff"].contains(&format),
+        "Invalid output format"
+    );
     let id_ = id();
     s.conn.execute("INSERT INTO asura_routines(id,agent_id,name,objective,kind,interval_seconds,resource_id,enabled,next_due,last_digest,created_at,schedule,timezone) VALUES (?1,?2,?3,?4,?5,?6,?7,0,?8,NULL,?9,?10,?11)",params![id_,agent,name,objective,kind,seconds,rid,due,now(),expression,zone])?;
+    s.conn.execute(
+        "UPDATE asura_routines SET skill_id=?1,daily_limit=?2,output_format=?3 WHERE id=?4",
+        params![skill, limit, format, id_],
+    )?;
     Ok(json!({"id":id_,"enabled":false,"next_due":due}))
 }
 fn edit_routine(s: &Store, v: &Value, delete: bool) -> Result<Value> {
@@ -635,7 +657,7 @@ fn edit_routine(s: &Store, v: &Value, delete: bool) -> Result<Value> {
         draft["agent_id"] = json!(agent);
         let created = routine(s, &draft)?;
         let temporary = created["id"].as_str().context("Missing routine draft")?;
-        tx.execute("UPDATE asura_routines SET (name,objective,kind,interval_seconds,resource_id,next_due,schedule,timezone)=(SELECT name,objective,kind,interval_seconds,resource_id,next_due,schedule,timezone FROM asura_routines WHERE id=?1),enabled=0,last_digest=NULL,revision=revision+1 WHERE id=?2",
+        tx.execute("UPDATE asura_routines SET (name,objective,kind,interval_seconds,resource_id,next_due,schedule,timezone,skill_id,daily_limit,output_format)=(SELECT name,objective,kind,interval_seconds,resource_id,next_due,schedule,timezone,skill_id,daily_limit,output_format FROM asura_routines WHERE id=?1),enabled=0,last_digest=NULL,revision=revision+1 WHERE id=?2",
             params![temporary,rid])?;
         tx.execute("DELETE FROM asura_routines WHERE id=?1", [temporary])?;
     }
@@ -1040,6 +1062,20 @@ pub async fn dispatch(root: &PortableRoot, rt: &Runtime, op: &str, v: Value) -> 
             s.conn.execute("UPDATE asura_skills SET status=?1 WHERE id=?2",params![next,sid])?;Ok(json!({"status":next,"validation":"Schema and optional deterministic fixtures"}))
         },
         "routine.create"=>routine(&s,&v),
+        "routine.run"=>{
+            ensure!(v["confirm"]==true,"Confirm routine execution");
+            let rid=field(&v,"id",100)?;
+            let r=rows(&s,"SELECT * FROM asura_routines WHERE id=?1 AND deleted_at IS NULL",&[&rid])?;
+            let item=r.as_array().and_then(|a|a.first()).context("Routine not found")?;
+            let start=chrono::Utc::now().date_naive().and_hms_opt(0,0,0).unwrap().and_utc().to_rfc3339();
+            let count:i64=s.conn.query_row("SELECT count(*) FROM asura_triggers WHERE routine_id=?1 AND state='queued' AND created_at>=?2",params![rid,start],|r|r.get(0))?;
+            ensure!(count<item["daily_limit"].as_i64().unwrap_or(10),"Daily routine limit reached");
+            let refs=if item["kind"]=="file" {json!([item["resource_id"]])} else {json!([])};
+            let key=format!("manual:{}",id());
+            let job=submit(&s,&json!({"agent_id":item["agent_id"],"objective":item["objective"],"resources":refs,"skill_id":item["skill_id"],"format":item["output_format"],"idempotency_key":key}),None)?;
+            s.conn.execute("INSERT INTO asura_triggers VALUES (?1,?2,?3,'queued',?4)",params![rid,key,job["run_id"].as_str(),now()])?;
+            Ok(job)
+        },
         "routine.list"=>rows(&s,"SELECT * FROM asura_routines WHERE deleted_at IS NULL ORDER BY created_at DESC LIMIT 100",&[]),
         "routine.update"=>edit_routine(&s,&v,false),
         "routine.delete"=>edit_routine(&s,&v,true),
@@ -1190,25 +1226,44 @@ pub fn tick(root: &PortableRoot) -> Result<Option<String>> {
                     } else {
                         json!([])
                     };
-                    let job = submit(
-                        &s,
-                        &json!({"agent_id":agent,"objective":r["objective"],"resources":refs,"idempotency_key":request_key}),
-                        None,
-                    )?;
-                    let inserted = s.conn.execute(
-                        "INSERT OR IGNORE INTO asura_triggers VALUES (?1,?2,?3,'queued',?4)",
-                        params![rid, key, job["run_id"].as_str(), now()],
-                    )?;
-                    if inserted == 1 {
+                    let count:i64=s.conn.query_row("SELECT count(*) FROM asura_triggers WHERE routine_id=?1 AND state='queued' AND created_at>=?2",params![rid,chrono::Utc::now().date_naive().and_hms_opt(0,0,0).unwrap().and_utc().to_rfc3339()],|row|row.get(0))?;
+                    if count >= r["daily_limit"].as_i64().unwrap_or(10) {
                         s.conn.execute(
-                            "INSERT INTO asura_notifications VALUES (?1,?2,?3,0,?4)",
+                            "INSERT OR IGNORE INTO asura_triggers VALUES (?1,?2,NULL,'limited',?3)",
+                            params![rid, key, now()],
+                        )?;
+                        s.conn.execute(
+                            "INSERT INTO asura_notifications VALUES (?1,NULL,?2,0,?3)",
                             params![
                                 id(),
-                                job["run_id"].as_str(),
-                                format!("Routine queued: {}", r["name"].as_str().unwrap_or("")),
+                                format!(
+                                    "Daily limit reached: {}",
+                                    r["name"].as_str().unwrap_or("")
+                                ),
                                 now()
                             ],
                         )?;
+                    } else {
+                        let job = submit(
+                            &s,
+                            &json!({"agent_id":agent,"objective":r["objective"],"resources":refs,"idempotency_key":request_key,"skill_id":r["skill_id"],"format":r["output_format"]}),
+                            None,
+                        )?;
+                        let inserted = s.conn.execute(
+                            "INSERT OR IGNORE INTO asura_triggers VALUES (?1,?2,?3,'queued',?4)",
+                            params![rid, key, job["run_id"].as_str(), now()],
+                        )?;
+                        if inserted == 1 {
+                            s.conn.execute(
+                                "INSERT INTO asura_notifications VALUES (?1,?2,?3,0,?4)",
+                                params![
+                                    id(),
+                                    job["run_id"].as_str(),
+                                    format!("Routine queued: {}", r["name"].as_str().unwrap_or("")),
+                                    now()
+                                ],
+                            )?;
+                        }
                     }
                 }
             }
@@ -1650,6 +1705,21 @@ mod tests {
         assert!(execute_export(&s, &root, &json!({"id":id,"digest":hash})).is_err());
     }
     #[tokio::test]
+    async fn manual_routine_respects_daily_limit() {
+        let (_tmp, root, rt) = setup();
+        call(&root, &rt, "enable", json!({"enabled":true,"confirm":true})).await;
+        let a = agent(&root, &rt, "Reader").await;
+        let r=call(&root,&rt,"routine.create",json!({"agent_id":a,"name":"Daily","objective":"Summarize","kind":"interval","daily_limit":1,"format":"json"})).await;
+        let id = r["id"].as_str().unwrap();
+        let job = call(&root, &rt, "routine.run", json!({"id":id,"confirm":true})).await;
+        assert!(job["run_id"].is_string());
+        assert!(
+            dispatch(&root, &rt, "routine.run", json!({"id":id,"confirm":true}))
+                .await
+                .is_err()
+        );
+    }
+    #[tokio::test]
     async fn routines_dedupe_and_record_missed() {
         let (_tmp, root, rt) = setup();
         call(&root, &rt, "enable", json!({"enabled":true,"confirm":true})).await;
@@ -2000,7 +2070,7 @@ mod migration_and_policy_tests {
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 4);
+        assert_eq!(version, 5);
         let backups: Vec<_> = fs::read_dir(root.path.join("backups")).unwrap().collect();
         assert_eq!(backups.len(), 1);
         let backup = rusqlite::Connection::open(backups[0].as_ref().unwrap().path()).unwrap();
