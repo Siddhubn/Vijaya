@@ -215,6 +215,15 @@ pub fn router(app: App) -> Router {
             get(asura_get!("routine.list")).post(asura_post!("routine.create")),
         )
         .route(
+            "/v2/asuras/routines/{id}",
+            axum::routing::patch(asura_id_post!("routine.update"))
+                .delete(asura_id_post!("routine.delete")),
+        )
+        .route(
+            "/v2/asuras/routines/{id}/test",
+            post(asura_id_post!("routine.test")),
+        )
+        .route(
             "/v2/asuras/memory",
             get(asura_query!("memory.all")).post(asura_post!("memory.add")),
         )

@@ -23,7 +23,7 @@ pub fn plan_schema(
     urls: &[String],
     documents: &[String],
 ) -> Value {
-    let string = json!({"type":"string"});
+    let string = json!({"type":"string","maxLength":512});
     let choice = |values: &[String]| json!({"type":"string","enum":values});
     let relative = json!({"anyOf":[string, object(
         json!({"step":{"type":"string"},"index":{"type":"integer","minimum":0,"maximum":49}}),
@@ -33,7 +33,7 @@ pub fn plan_schema(
     let mut add = |name: &str, args: Value| {
         variants.push(object(
             json!({"key":string,"tool":{"type":"string","enum":[name]},
-            "args":args,"depends_on":{"type":"array","items":string}}),
+            "args":args,"depends_on":{"type":"array","items":string,"maxItems":8}}),
             &["key", "tool", "args", "depends_on"],
         ));
     };
@@ -100,7 +100,7 @@ pub fn plan_schema(
         );
     }
     object(
-        json!({"steps":{"type":"array","items":{"anyOf":variants}}}),
+        json!({"steps":{"type":"array","items":{"anyOf":variants},"maxItems":8}}),
         &["steps"],
     )
 }

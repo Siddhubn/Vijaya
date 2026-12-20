@@ -578,6 +578,46 @@ fn routine(s: &Store, v: &Value) -> Result<Value> {
     s.conn.execute("INSERT INTO asura_routines(id,agent_id,name,objective,kind,interval_seconds,resource_id,enabled,next_due,last_digest,created_at,schedule,timezone) VALUES (?1,?2,?3,?4,?5,?6,?7,0,?8,NULL,?9,?10,?11)",params![id_,agent,name,objective,kind,seconds,rid,due,now(),expression,zone])?;
     Ok(json!({"id":id_,"enabled":false,"next_due":due}))
 }
+fn edit_routine(s: &Store, v: &Value, delete: bool) -> Result<Value> {
+    let rid = field(v, "id", 100)?;
+    let revision = v["expected_revision"]
+        .as_i64()
+        .context("Expected routine revision")?;
+    ensure!(v["confirm"] == true, "Review the routine change first");
+    let tx = s.conn.unchecked_transaction()?;
+    let agent: String = tx.query_row(
+        "SELECT agent_id FROM asura_routines WHERE id=?1 AND revision=?2 AND deleted_at IS NULL",
+        params![rid, revision], |r| r.get(0)
+    ).context("Routine changed or was deleted")?;
+    profile(s, &agent)?;
+    if delete {
+        tx.execute(
+            "UPDATE asura_routines SET enabled=0,deleted_at=?1,revision=revision+1 WHERE id=?2",
+            params![now(), rid],
+        )?;
+    } else {
+        let mut draft = v.clone();
+        draft["agent_id"] = json!(agent);
+        let created = routine(s, &draft)?;
+        let temporary = created["id"].as_str().context("Missing routine draft")?;
+        tx.execute("UPDATE asura_routines SET (name,objective,kind,interval_seconds,resource_id,next_due,schedule,timezone)=(SELECT name,objective,kind,interval_seconds,resource_id,next_due,schedule,timezone FROM asura_routines WHERE id=?1),enabled=0,last_digest=NULL,revision=revision+1 WHERE id=?2",
+            params![temporary,rid])?;
+        tx.execute("DELETE FROM asura_routines WHERE id=?1", [temporary])?;
+    }
+    tx.commit()?;
+    event(
+        s,
+        None,
+        Some(&agent),
+        if delete {
+            "routine.deleted"
+        } else {
+            "routine.edited"
+        },
+        json!({"id":rid,"revision":revision+1}),
+    )?;
+    Ok(json!({"id":rid,"revision":revision+1,"enabled":false,"deleted":delete}))
+}
 fn deletion_preview(s: &Store, agent: &str) -> Result<Value> {
     let (revision, status): (i64, String) = s
         .conn
@@ -835,7 +875,7 @@ pub async fn dispatch(root: &PortableRoot, rt: &Runtime, op: &str, v: Value) -> 
         "revoke"=>{let rid=field(&v,"id",100)?;ensure!(v["confirm"]==true,"Confirmation required");s.conn.execute("UPDATE asura_resources SET revoked=1 WHERE id=?1",[rid])?;Ok(json!({"revoked":rid}))},
         "submit"=>submit(&s,&v,None),
         "runs"=>rows(&s,"SELECT r.*,t.agent_id,t.objective FROM asura_runs r JOIN asura_tasks t ON t.id=r.task_id ORDER BY r.created_at DESC LIMIT 100",&[]),
-        "run"=>{let run=field(&v,"id",100)?;let r=rows(&s,"SELECT r.*,t.agent_id,t.objective,t.mode,t.skill_id FROM asura_runs r JOIN asura_tasks t ON t.id=r.task_id WHERE r.id=?1",&[&run])?;Ok(json!({"run":r[0],"events":rows(&s,"SELECT seq,kind,payload,created_at FROM asura_events WHERE run_id=?1 ORDER BY seq LIMIT 200",&[&run])?,"artifacts":rows(&s,"SELECT id,title,sha256,size FROM asura_artifacts WHERE run_id=?1",&[&run])?,"plan":rows(&s,"SELECT plan_json,digest FROM asura_plans WHERE run_id=?1",&[&run])?,"steps":rows(&s,"SELECT step_key,state,tool,observation_json FROM asura_steps WHERE run_id=?1",&[&run])?,"stages":rows(&s,"SELECT id,relative_path,content_hash FROM asura_stages WHERE run_id=?1",&[&run])?}))},
+        "run"=>{let run=field(&v,"id",100)?;let r=rows(&s,"SELECT r.*,t.agent_id,t.objective,t.mode,t.skill_id,t.resources_json,t.delegates_json,t.urls_json,t.documents_json FROM asura_runs r JOIN asura_tasks t ON t.id=r.task_id WHERE r.id=?1",&[&run])?;Ok(json!({"run":r[0],"events":rows(&s,"SELECT seq,kind,payload,created_at FROM asura_events WHERE run_id=?1 ORDER BY seq LIMIT 200",&[&run])?,"artifacts":rows(&s,"SELECT id,title,sha256,size FROM asura_artifacts WHERE run_id=?1",&[&run])?,"plan":rows(&s,"SELECT plan_json,digest FROM asura_plans WHERE run_id=?1",&[&run])?,"steps":rows(&s,"SELECT step_key,state,tool,observation_json FROM asura_steps WHERE run_id=?1",&[&run])?,"stages":rows(&s,"SELECT id,relative_path,content_hash FROM asura_stages WHERE run_id=?1",&[&run])?}))},
         "pause"|"cancel"|"resume"|"start"=>{
             let run=field(&v,"id",100)?;
             let (from,to)=match op {"pause"=>("running","paused"),"cancel"=>("","cancelled"),"start"=>("planned","queued"),_=>("paused","queued")};
@@ -858,15 +898,15 @@ pub async fn dispatch(root: &PortableRoot, rt: &Runtime, op: &str, v: Value) -> 
         "steer"=>{
             let run=field(&v,"id",100)?;let objective=field(&v,"objective",16000)?;
             let expected=field(&v,"expected_updated_at",100)?;
-            let (agent,res,del,urls,docs,skill,status,updated):(String,String,String,String,String,Option<String>,String,String)=s.conn.query_row(
-              "SELECT t.agent_id,t.resources_json,t.delegates_json,t.urls_json,t.documents_json,t.skill_id,r.status,r.updated_at FROM asura_runs r JOIN asura_tasks t ON t.id=r.task_id WHERE r.id=?1 AND r.parent_id IS NULL",
-              [run],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?)))?;
+            let (agent,res,del,urls,docs,skill,status,updated,mode):(String,String,String,String,String,Option<String>,String,String,String)=s.conn.query_row(
+              "SELECT t.agent_id,t.resources_json,t.delegates_json,t.urls_json,t.documents_json,t.skill_id,r.status,r.updated_at,t.mode FROM asura_runs r JOIN asura_tasks t ON t.id=r.task_id WHERE r.id=?1 AND r.parent_id IS NULL",
+              [run],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?,r.get(8)?)))?;
             ensure!(updated==expected && ["queued","preparing","planning","running","paused","planned"].contains(&status.as_str()),"Run changed");
             let urls:Value=serde_json::from_str(&urls)?;
             if urls.as_array().is_some_and(|a|!a.is_empty()){ensure!(v["web_confirm"]==true,"Confirm online URLs for revised task");}
             let job=submit(&s,&json!({"agent_id":agent,"objective":objective,"resources":serde_json::from_str::<Value>(&res)?,
                 "delegates":serde_json::from_str::<Value>(&del)?,"urls":urls,"web_confirm":v["web_confirm"],
-                "documents":serde_json::from_str::<Value>(&docs)?,"skill_id":skill}),None)?;
+                "documents":serde_json::from_str::<Value>(&docs)?,"skill_id":skill,"mode":mode}),None)?;
             let changed=s.conn.execute("UPDATE asura_runs SET status='cancelled',updated_at=?1 WHERE id=?2 AND updated_at=?3 AND status=?4",params![now(),run,expected,status])?;
             let new_run=job["run_id"].as_str().context("Missing run")?;
             if changed!=1 {s.conn.execute("UPDATE asura_runs SET status='cancelled',error='Steering conflict' WHERE id=?1",[new_run])?;bail!("Run changed");}
@@ -924,8 +964,10 @@ pub async fn dispatch(root: &PortableRoot, rt: &Runtime, op: &str, v: Value) -> 
             s.conn.execute("UPDATE asura_skills SET status=?1 WHERE id=?2",params![next,sid])?;Ok(json!({"status":next,"validation":"Text and lifecycle validation only"}))
         },
         "routine.create"=>routine(&s,&v),
-        "routine.list"=>rows(&s,"SELECT * FROM asura_routines ORDER BY created_at DESC LIMIT 100",&[]),
-        "routine.enable"=>{let rid=field(&v,"id",100)?;ensure!(v["confirm"]==true,"Review routine first");let on=v["enabled"]==true;ensure!(s.conn.execute("UPDATE asura_routines SET enabled=?1 WHERE id=?2",params![on,rid])?==1,"Routine not found");Ok(json!({"enabled":on}))},
+        "routine.list"=>rows(&s,"SELECT * FROM asura_routines WHERE deleted_at IS NULL ORDER BY created_at DESC LIMIT 100",&[]),
+        "routine.update"=>edit_routine(&s,&v,false),
+        "routine.delete"=>edit_routine(&s,&v,true),
+        "routine.enable"=>{let rid=field(&v,"id",100)?;ensure!(v["confirm"]==true,"Review routine first");let on=v["enabled"]==true;ensure!(s.conn.execute("UPDATE asura_routines SET enabled=?1,revision=revision+1 WHERE id=?2 AND deleted_at IS NULL",params![on,rid])?==1,"Routine not found");Ok(json!({"enabled":on}))},
         "routine.test"=>{
             let rid=field(&v,"id",100)?;
             let r=rows(&s,"SELECT id,name,kind,interval_seconds,next_due,resource_id,objective,schedule,timezone FROM asura_routines WHERE id=?1",&[&rid])?;
@@ -991,7 +1033,7 @@ pub fn tick(root: &PortableRoot) -> Result<Option<String>> {
     }
     let routines = rows(
         &s,
-        "SELECT * FROM asura_routines WHERE enabled=1 ORDER BY next_due LIMIT 100",
+        "SELECT * FROM asura_routines WHERE enabled=1 AND deleted_at IS NULL ORDER BY next_due LIMIT 100",
         &[],
     )?;
     let timestamp = chrono::Utc::now().timestamp();
@@ -1387,6 +1429,51 @@ mod tests {
             .is_empty());
         assert!(run_events(&root, "missing", 0).is_err());
         assert!(run_events(&root, run, -1).is_err());
+    }
+    #[tokio::test]
+    async fn steering_preserves_plan_mode() {
+        let (_tmp, root, rt) = setup();
+        call(&root, &rt, "enable", json!({"enabled":true,"confirm":true})).await;
+        let a = agent(&root, &rt, "Planner").await;
+        let job = call(
+            &root,
+            &rt,
+            "submit",
+            json!({"agent_id":a,"objective":"Review","mode":"plan"}),
+        )
+        .await;
+        let old = job["run_id"].as_str().unwrap();
+        let detail = call(&root, &rt, "run", json!({"id":old})).await;
+        let revised = call(&root, &rt, "steer", json!({"id":old,"objective":"Review again","expected_updated_at":detail["run"]["updated_at"]})).await;
+        let new = call(&root, &rt, "run", json!({"id":revised["run_id"]})).await;
+        assert_eq!(new["run"]["mode"], "plan");
+    }
+    #[tokio::test]
+    async fn routine_edits_require_current_revision_and_disable_execution() {
+        let (_tmp, root, rt) = setup();
+        call(&root, &rt, "enable", json!({"enabled":true,"confirm":true})).await;
+        let a = agent(&root, &rt, "Planner").await;
+        let r = call(&root, &rt, "routine.create", json!({
+            "agent_id":a,"name":"Daily","objective":"Review","kind":"interval","interval_seconds":60
+        })).await;
+        let rid = r["id"].as_str().unwrap();
+        let edit = json!({"id":rid,"expected_revision":1,"confirm":true,
+            "name":"Weekly","objective":"Review updates","kind":"interval","interval_seconds":600});
+        let updated = call(&root, &rt, "routine.update", edit.clone()).await;
+        assert_eq!(updated["revision"], 2);
+        assert!(dispatch(&root, &rt, "routine.update", edit).await.is_err());
+        call(
+            &root,
+            &rt,
+            "routine.delete",
+            json!({"id":rid,"expected_revision":2,"confirm":true}),
+        )
+        .await;
+        assert!(call(&root, &rt, "routine.list", json!({}))
+            .await
+            .as_array()
+            .unwrap()
+            .is_empty());
     }
 }
 
