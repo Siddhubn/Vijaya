@@ -113,6 +113,7 @@ pub struct Profile {
     pub variant_id: Option<String>,
     pub starters: Vec<String>,
     pub color: String,
+    pub avatar: String,
 }
 impl Default for Profile {
     fn default() -> Self {
@@ -125,6 +126,7 @@ impl Default for Profile {
             variant_id: None,
             starters: vec![],
             color: "red".into(),
+            avatar: "spark".into(),
         }
     }
 }
@@ -143,6 +145,11 @@ fn validate_profile(s: &Store, p: &Profile) -> Result<()> {
             && p.starters.len() <= 10
             && p.starters.iter().all(|x| x.len() <= 500),
         "Invalid profile"
+    );
+    ensure!(
+        ["spark", "compass", "eye", "code", "shield", "pen", "clock", "chart"]
+            .contains(&p.avatar.as_str()),
+        "Invalid avatar"
     );
     ensure!(
         ["inherit", "pinned", "auto"].contains(&p.model_mode.as_str()),
@@ -178,7 +185,7 @@ fn create_agent(s: &Store, v: &Value) -> Result<Value> {
             agent,
             name,
             v["description"].as_str().unwrap_or(""),
-            p.color,
+            p.avatar,
             primary == 0,
             t
         ],
@@ -212,7 +219,7 @@ fn update_agent(s: &Store, v: &Value) -> Result<Value> {
     validate_profile(s, &p)?;
     let name = field(v, "name", 100)?;
     let tx = s.conn.unchecked_transaction()?;
-    ensure!(tx.execute("UPDATE asura_agents SET name=?1,description=?2,avatar=?3,revision=revision+1,updated_at=?4 WHERE id=?5 AND revision=?6",params![name,v["description"].as_str().unwrap_or(""),p.color,now(),agent,rev])?==1,"Stale profile revision");
+    ensure!(tx.execute("UPDATE asura_agents SET name=?1,description=?2,avatar=?3,revision=revision+1,updated_at=?4 WHERE id=?5 AND revision=?6",params![name,v["description"].as_str().unwrap_or(""),p.avatar,now(),agent,rev])?==1,"Stale profile revision");
     tx.execute(
         "INSERT INTO asura_profiles VALUES (?1,?2,?3,?4)",
         params![agent, rev + 1, serde_json::to_string(&p)?, now()],
@@ -2222,6 +2229,21 @@ mod migration_and_policy_tests {
         drop(s);
         Store::open(&root).unwrap();
         assert_eq!(fs::read_dir(root.path.join("backups")).unwrap().count(), 1);
+    }
+    #[test]
+    fn avatars_default_for_legacy_profiles_and_reject_unknown_symbols() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = PortableRoot::open(tmp.path()).unwrap();
+        let s = Store::open(&root).unwrap();
+        let mut p: Profile = serde_json::from_value(json!({"brief":"Review"})).unwrap();
+        assert_eq!(p.avatar, "spark");
+        p.avatar = "shield".into();
+        let created = create_agent(&s, &json!({"name":"Reviewer","profile":p})).unwrap();
+        let (_, stored) = profile(&s, created["id"].as_str().unwrap()).unwrap();
+        assert_eq!(stored.avatar, "shield");
+        let mut invalid = stored;
+        invalid.avatar = "<script>".into();
+        assert!(validate_profile(&s, &invalid).is_err());
     }
     #[test]
     fn invalid_plans_and_secrets_are_rejected() {

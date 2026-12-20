@@ -32,6 +32,10 @@ For additional operations use `asuras call OPERATION --data '{"key":"value"}'`. 
 
 A root run shares a limit of 24 tool calls, three child runs and 600 seconds of execution time after its first tool call. Calls include read preflight and retries. Duplicate active objectives and ancestor cycles are rejected. Cancelling a run also cancels its pending descendants. Run inspection shows child status and shared budget usage. Start a new run to retry after a budget is exhausted.
 
+## Agent avatars
+
+Profiles include eight original vector symbols and five colors. Starter templates select a role-specific symbol. The avatar remains editable, and older profiles default to the spark symbol.
+
 ## Model selection
 
 Profiles can inherit the active model, pin an installed model or explicitly enable automatic selection. Automatic selection considers installed models that fit the current RAM and context budget and have a passing structured-output probe for the current host, runtime binary and requested backend. It prefers an eligible loaded model and otherwise ranks candidates using the local registry. The selected file is checksum-verified. It never downloads a model.

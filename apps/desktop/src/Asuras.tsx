@@ -1,9 +1,10 @@
 import React,{useEffect,useState} from 'react';
 import {invoke} from '@tauri-apps/api/core';
+import AsuraAvatar,{avatarChoices} from './AsuraAvatar';
 
 type Row=Record<string,any>;
-type Profile={brief:string;language:string;tone:string;boundaries:string;model_mode:string;variant_id:string|null;starters:string[];color:string};
-const blank:Profile={brief:'Assist with local tasks. Cite observed sources and ask when uncertain.',language:'English',tone:'Clear',boundaries:'Use only explicitly granted resources.',model_mode:'inherit',variant_id:null,starters:[],color:'red'};
+type Profile={brief:string;language:string;tone:string;boundaries:string;model_mode:string;variant_id:string|null;starters:string[];color:string;avatar:string};
+const blank:Profile={brief:'Assist with local tasks. Cite observed sources and ask when uncertain.',language:'English',tone:'Clear',boundaries:'Use only explicitly granted resources.',model_mode:'inherit',variant_id:null,starters:[],color:'red',avatar:'spark'};
 const templates:Record<string,string>={
  'Blank':blank.brief,
  'Sutradhar · Coordinator':'Organize bounded work with approved specialists and report verified results.',
@@ -68,17 +69,18 @@ export default function Asuras({models}:{models:{id:string;name:string}[]}){
   {tab==='Agents'&&<>
    <section><h3>{editing?'Edit profile':'Create an Asura'}</h3>
     {!editing&&<><label>Describe an agent for a local model to draft<textarea value={draft} onChange={e=>setDraft(e.target.value)}/></label><button disabled={busy||!draft.trim()} onClick={()=>void guard(async()=>{const d=await api('agent.draft',{description:draft});setName(d.name);setProfile(d.profile);setNotice('Draft ready for review.')})}>Draft profile</button></>}
-    <label>Starter template<select value={template} onChange={e=>{const t=e.target.value;setTemplate(t);setProfile({...profile,brief:templates[t]});if(t!=='Blank')setName(t.split(' · ')[0])}}>{Object.keys(templates).map(t=><option key={t}>{t}</option>)}</select></label>
+    <label>Starter template<select value={template} onChange={e=>{const t=e.target.value;setTemplate(t);setProfile({...profile,brief:templates[t],avatar:({'Sutradhar':'compass','Vichara':'eye','Yantra':'code','Niriksha':'shield','Lekhaka':'pen','Samaya':'clock','Lekha':'chart'} as Record<string,string>)[t.split(' · ')[0]]||'spark'});if(t!=='Blank')setName(t.split(' · ')[0])}}>{Object.keys(templates).map(t=><option key={t}>{t}</option>)}</select></label>
     <label>Name<input value={name} maxLength={100} onChange={e=>setName(e.target.value)}/></label>
     <label>Standing brief<textarea value={profile.brief} onChange={e=>setProfile({...profile,brief:e.target.value})}/></label>
     <label>Boundaries<textarea value={profile.boundaries} onChange={e=>setProfile({...profile,boundaries:e.target.value})}/></label>
     <div className="inline"><label>Language<input value={profile.language} onChange={e=>setProfile({...profile,language:e.target.value})}/></label><label>Tone<input value={profile.tone} onChange={e=>setProfile({...profile,tone:e.target.value})}/></label></div>
+    <div className="inline"><AsuraAvatar avatar={profile.avatar} color={profile.color} size={56}/><label>Avatar symbol<select value={profile.avatar} onChange={e=>setProfile({...profile,avatar:e.target.value})}>{avatarChoices.map(a=><option key={a}>{a}</option>)}</select></label></div>
     <label>Avatar color<select value={profile.color} onChange={e=>setProfile({...profile,color:e.target.value})}>{['red','blue','green','purple','amber'].map(c=><option key={c}>{c}</option>)}</select></label>
     <label>Starter requests, one per line<textarea value={profile.starters.join('\n')} onChange={e=>setProfile({...profile,starters:e.target.value.split('\n')})}/></label>
     <label>Model<select value={profile.model_mode==='pinned'?profile.variant_id||'':profile.model_mode} onChange={e=>setProfile({...profile,model_mode:['inherit','auto'].includes(e.target.value)?e.target.value:'pinned',variant_id:['inherit','auto'].includes(e.target.value)?null:e.target.value})}><option value="inherit">Inherit active model</option><option value="auto">Automatically select a probed model</option>{models.map(m=><option key={m.id} value={m.id}>{m.name}</option>)}</select></label>
     <div className="actions"><button className="primary" disabled={busy||!name.trim()||!profile.brief.trim()} onClick={()=>void guard(save)}>{editing?'Save revision':'Create agent'}</button>{editing&&<button onClick={()=>{setEditing(false);setName('');setProfile({...blank})}}>Cancel edit</button>}</div>
    </section>
-   {details&&<section><h3>{details.name}</h3><p>{parse(details.profile_json).brief}</p><p>Revision {details.revision} · {details.status}</p><div className="actions">
+   {details&&<section><div className="inline"><AsuraAvatar avatar={parse(details.profile_json).avatar} color={parse(details.profile_json).color}/><h3>{details.name}</h3></div><p>{parse(details.profile_json).brief}</p><p>Revision {details.revision} · {details.status}</p><div className="actions">
     {details.status==='active'&&<><button onClick={edit}>Edit</button><button onClick={()=>void guard(async()=>{const n=prompt('Name for the duplicate');if(n)await mutate('duplicate',{id:selected,name:n})})}>Duplicate</button><button onClick={()=>void guard(()=>mutate('primary',{id:selected,revision:details.revision}))}>Set primary</button></>}
     <button onClick={()=>{if(confirm(details.status==='active'?'Archive this agent and disable its routines?':'Restore this agent?'))void guard(()=>mutate(details.status==='active'?'archive':'restore',{id:selected,revision:details.revision}))}}>{details.status==='active'?'Archive':'Restore'}</button>
     {details.status==='archived'&&<button className="danger" onClick={()=>void guard(async()=>{const p=await api('delete.preview',{id:selected});if(confirm('Permanently delete this agent and its local data?\n'+JSON.stringify(p.preview.counts))) {await api('delete',{id:selected,token:p.token,confirm:true});setSelected('');setDetails(null);await refresh()}})}>Delete permanently</button>}
