@@ -34,6 +34,12 @@ The Tools view creates immutable revisions of declarative aliases for `fs.read_t
 
 For CLI and API use, call `custom-tool.create` with `agent_id`, `name`, `base_tool`, `description` and a fixture such as `{"args":{"text":"hello"},"expected":5}` for `fs.stat`. Call `custom-tool.test`, then `custom-tool.approve` with `agent_id`, `id` and `confirm:true`. Supply approved IDs in a task's `custom_tools` array. `custom-tool.revoke` blocks subsequent use, including pending runs. `custom-tool.list` lists revisions for an agent. MCP and executable plugins remain unavailable.
 
+## Support diagnostics and retention
+
+The Audit view can save a redacted support report. `doctor` and `diagnostics.export` also work through the CLI and API, even when Asuras is disabled. The report contains health checks, aggregate counts, resource capacities and runtime settings. It excludes paths, prompts, transcripts, tool output, agent names and credentials.
+
+To remove old telemetry, use `diagnostics.prune.preview` with a `before` RFC 3339 timestamp at least seven days in the past. Review the count and submit the same timestamp, returned `token` and `confirm:true` to `diagnostics.prune`. Each batch removes up to 10,000 low-level telemetry events from completed or stopped runs. Approval decisions, effect records, reports and conversations remain. Repeat the preview if more events are eligible.
+
 ## Reports, memory and procedures
 
 Task reports support `markdown`, `json`, `csv` and `diff`. Select a format in Desk or use `--format` in the CLI. Structured reports are validated before storage, and artifact previews include the checksum and observed sources. CSV reports reject formula-like cells. Export requires a separate approval.

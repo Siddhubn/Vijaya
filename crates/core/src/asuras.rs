@@ -18,6 +18,7 @@ use std::{
 
 mod controls;
 mod custom_tools;
+mod diagnostics;
 mod effects;
 mod engine;
 mod evaluation;
@@ -866,6 +867,9 @@ fn delete_agent(s: &Store, root: &PortableRoot, v: &Value) -> Result<Value> {
 }
 
 pub async fn dispatch(root: &PortableRoot, rt: &Runtime, op: &str, v: Value) -> Result<Value> {
+    if op == "doctor" || op == "diagnostics.export" {
+        return diagnostics::doctor(root, rt).await;
+    }
     if op == "benchmark.run" {
         let s = Store::open(root)?;
         require(&s)?;
@@ -1163,7 +1167,7 @@ pub async fn dispatch(root: &PortableRoot, rt: &Runtime, op: &str, v: Value) -> 
         },
         "model.reset-probe"=>{ensure!(v["confirm"]==true,"Confirm re-evaluation");s.conn.execute("DELETE FROM asura_model_evaluations",[])?;Ok(json!({"reset":true}))},
         "model.evaluations"=>rows(&s,"SELECT model,host,passed,checked_at FROM asura_model_evaluations ORDER BY checked_at DESC LIMIT 100",&[]),
-        "doctor"=>{s.checkpoint()?;Ok(json!({"database":"ok","enabled":true,"runs":rows(&s,"SELECT status,count(*) AS count FROM asura_runs GROUP BY status",&[])?,"effects":rows(&s,"SELECT state,count(*) AS count FROM asura_effects GROUP BY state",&[])?}))},
+        "diagnostics.prune.preview"|"diagnostics.prune"=>diagnostics::prune(&s,&v,op=="diagnostics.prune"),
         _=>bail!("Unknown Asuras operation"),
     }
 }
