@@ -32,6 +32,7 @@ use engine::*;
 use workspace::*;
 mod sandbox;
 mod schedule;
+mod skill_review;
 mod suggestions;
 mod tools;
 mod web;
@@ -327,8 +328,15 @@ fn submit(s: &Store, v: &Value, parent: Option<&str>) -> Result<Value> {
             web::url(url)?;
         }
     }
-    let documents: Vec<String> =
+    let mut documents: Vec<String> =
         serde_json::from_value(v.get("documents").cloned().unwrap_or_else(|| json!([])))?;
+    if let Some(skill) = v["skill_id"].as_str() {
+        for doc in skill_review::attachments(s, agent, skill)? {
+            if !documents.contains(&doc) {
+                documents.push(doc);
+            }
+        }
+    }
     ensure!(documents.len() <= 16, "Too many documents");
     for doc in &documents {
         let _:String=s.conn.query_row("SELECT document_id FROM asura_knowledge WHERE agent_id=?1 AND document_id=?2 AND revoked=0",params![agent,doc],|r|r.get(0)).context("Document not granted")?;
@@ -560,6 +568,7 @@ fn validate_skill_body(body: &str) -> Result<Value> {
                     .all(|t| t.as_str().is_some_and(|name| tools::NAMES.contains(&name))),
             "Unknown skill tool"
         );
+        skill_review::validate(&manifest)?;
         Ok(manifest)
     } else {
         Ok(json!({"schema":"asuras.skill/v1","instructions":body,"required_tools":[]}))
@@ -1091,6 +1100,7 @@ pub async fn dispatch(root: &PortableRoot, rt: &Runtime, op: &str, v: Value) -> 
         "memory.forget"=>{ensure!(v["confirm"]==true,"Confirmation required");let mid=field(&v,"id",100)?;
             s.conn.execute("UPDATE asura_memory SET supersedes=NULL WHERE supersedes=?1",[mid])?;
             ensure!(s.conn.execute("DELETE FROM asura_memory WHERE id=?1",[mid])?==1,"Memory not found");event(&s,None,None,"memory.forgotten",json!({"id":mid}))?;Ok(json!({"forgotten":mid}))},
+        "skill.preview"=>skill_review::preview(&s,&v),
         "skill.create"=>skill(&s,&v),
         "skill.from-run"=>skill_from_run(&s,&v),
         "skill.export"=>{
@@ -1442,6 +1452,46 @@ mod tests {
         assert!(dispatch(&root, &rt, "audit.export", json!({"limit":501}))
             .await
             .is_err());
+    }
+    #[test]
+    fn skill_declarations_bound_plans_and_validate() {
+        let body=json!({"schema":"asuras.skill/v1","instructions":"Calculate","required_tools":["math.calculate"],
+            "allowed_tools":["math.calculate"],"limits":{"max_steps":1},"inputs":["numbers"],"outputs":["sum"]}).to_string();
+        validate_skill_body(&body).unwrap();
+        let plan:Plan=serde_json::from_value(json!({"steps":[{"key":"calc","tool":"math.calculate","args":{"operation":"sum","values":[1,2]},"depends_on":[]}]})).unwrap();
+        skill_review::plan(&body, &plan).unwrap();
+        let mut bad: Value = serde_json::from_str(&body).unwrap();
+        bad["allowed_tools"] = json!(["fs.read_text"]);
+        assert!(skill_review::plan(&bad.to_string(), &plan).is_err());
+        bad["limits"]["max_steps"] = json!(9);
+        assert!(validate_skill_body(&bad.to_string()).is_err());
+    }
+    #[tokio::test]
+    async fn skill_preview_compares_versions() {
+        let (_tmp, root, rt) = setup();
+        call(&root, &rt, "enable", json!({"enabled":true,"confirm":true})).await;
+        let a = agent(&root, &rt, "Writer").await;
+        let first = call(
+            &root,
+            &rt,
+            "skill.create",
+            json!({"agent_id":a,"name":"Summary","body":"First instructions"}),
+        )
+        .await;
+        let next = call(
+            &root,
+            &rt,
+            "skill.create",
+            json!({"agent_id":a,"name":"Summary","body":"Updated instructions"}),
+        )
+        .await;
+        let preview = call(&root, &rt, "skill.preview", json!({"id":next["id"]})).await;
+        assert_eq!(preview["revision"], 2);
+        assert!(preview["diff"]
+            .as_str()
+            .unwrap()
+            .contains("First instructions"));
+        assert_ne!(first["id"], next["id"]);
     }
     #[tokio::test]
     async fn routine_suggestions_require_history_and_respect_dismissal_and_mute() {
