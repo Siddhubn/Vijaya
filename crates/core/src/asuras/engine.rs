@@ -631,7 +631,7 @@ pub(super) async fn execute_with(
         }
         check_model(root,rt,run,&model).await?;
         let was_existing=existing.is_some();
-        let plan:Plan=if let Some(raw)=existing {serde_json::from_str(&raw)?}else{
+        let mut plan:Plan=if let Some(raw)=existing {serde_json::from_str(&raw)?}else{
             let entries = {
                 let s = Store::open(root)?;
                 let mut entries = Vec::new();
@@ -678,6 +678,35 @@ pub(super) async fn execute_with(
             }
             }
         };
+        // Recover once from a failed initial read before any effects or checkpoints.
+        // The replacement is restricted to read-only local tools.
+        let safe_read=|name:&str| ["fs.list","fs.read_text","fs.stat","fs.checksum","fs.search","csv.inspect","math.calculate","knowledge.query","artifact.read"].contains(&name);
+        if mode=="live" && !was_existing && plan.steps.iter().all(|step|safe_read(&step.tool)) {
+            if let Some(first)=plan.steps.first() {
+                let failure={
+                    let s=Store::open(root)?;
+                    match first.tool.as_str() {
+                        "fs.list"|"fs.read_text"|"fs.stat"|"fs.checksum" => tool(&s,root,&agent,&first.tool,&first.args,&resources).err(),
+                        "fs.search"=>search_files(&s,root,&agent,&first.args,&resources).err(),
+                        "csv.inspect"=>csv_inspect(&s,root,&agent,&first.args,&resources).err(),
+                        _=>None,
+                    }
+                };
+                if let Some(error)=failure {
+                    let messages=json!([
+                        {"role":"system","content":"Return a replacement JSON plan using only the listed authorized read-only tools. Do not invent paths or permissions. Ask for clarification if needed."},
+                        {"role":"user","content":json!({"objective":objective,"failed_plan":plan,"error":error.to_string().chars().take(300).collect::<String>(),"resources":resources,"documents":documents,"artifacts":artifacts}).to_string()}
+                    ]);
+                    let raw=generate_run_format(root,rt,run,&model,messages,Some(tools::plan_schema(&resources,&[],&[],&documents,&artifacts))).await?;
+                    let replacement:Plan=serde_json::from_str(raw.trim()).context("Invalid recovery plan")?;
+                    ensure!(replacement.steps.iter().all(|s|safe_read(&s.tool)||s.tool=="user.clarify"),"Recovery must remain read-only");
+                    let s=Store::open(root)?;
+                    validate_plan(&s,root,&agent,&replacement,&resources,&[],&[],&documents,&artifacts)?;
+                    event(&s,Some(run),Some(&agent),"planning.recovered",json!({"steps":replacement.steps.len()}))?;
+                    plan=replacement;
+                }
+            }
+        }
         {
             let s=Store::open(root)?;validate_plan(&s,root,&agent,&plan,&resources,&delegates,&urls,&documents,&artifacts)?;
             let raw=serde_json::to_string(&plan)?;
