@@ -17,7 +17,7 @@ Status as of 21 December 2026. This is an alpha implementation. **The P0 release
 | AS-09 | Partial | Text skill drafts, from-run creation, validation, approval, import/export and revisions. Assignment, rollback and optional deterministic calculation fixtures added. Synthetic filesystem read/stat/checksum fixtures added. Broader fixture execution remains. |
 | AS-10 | Partial | Manual, interval, once, cron and file routines, revision-checked editing and deletion, opt-in desktop background, deduplication and missed events. Pinned skills, output formats, manual runs and daily limits added. Proactive suggestion acceptance remains. |
 | AS-11 | Partial | Bound one-use approvals, staged file changes, export and optional isolated test, stop-all and effect reconciliation. Full safe eject and host isolation acceptance remain. |
-| AS-12 | Partial | Markdown, JSON, CSV and diff reports with validation, hashes, provenance, preview and approved export. Office exporters and Pages are optional or P1. |
+| AS-12 | Partial | Markdown, JSON, CSV and diff reports with validation, hashes, provenance, preview and approved export. Immutable owner-scoped revisions, comparison and draft restoration added. Office exporters and Pages are optional or P1. |
 | AS-13 | Partial | Text and local vision chat inputs, labeled desktop controls. Full accessibility audit and local speech are outstanding. |
 | AS-14 | Partial | Opt-in desktop scheduler and local inbox. No always-on service or external channels. |
 | AS-15 | Planned | P1 vault and sign-in are not implemented. |

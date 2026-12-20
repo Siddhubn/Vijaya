@@ -16,6 +16,7 @@ use std::{
     time::Duration,
 };
 
+mod artifacts;
 mod broker;
 mod budget;
 mod controls;
@@ -1147,6 +1148,7 @@ pub async fn dispatch(root: &PortableRoot, rt: &Runtime, op: &str, v: Value) -> 
         "background"=>{ensure!(v["confirm"]==true,"Confirm background operation");s.set_setting("asuras.background",if v["enabled"]==true{"true"}else{"false"})?;Ok(json!({"enabled":v["enabled"]==true}))},
         "notifications"=>rows(&s,"SELECT * FROM asura_notifications ORDER BY created_at DESC LIMIT 100",&[]),
         "notification.read"=>{s.conn.execute("UPDATE asura_notifications SET seen=1 WHERE id=?1",[field(&v,"id",100)?])?;Ok(json!({"ok":true}))},
+        "artifact.revisions"|"artifact.revise"|"artifact.compare"=>artifacts::dispatch(&s,root,&v,op),
         "artifacts"=>rows(&s,"SELECT id,agent_id,run_id,title,sha256,size,created_at FROM asura_artifacts ORDER BY created_at DESC LIMIT 100",&[]),
         "artifact"=>{let aid=field(&v,"id",100)?;let (text,hash)=artifact_content(&s,root,aid)?;
             let meta:Option<(String,String)>=s.conn.query_row("SELECT format,sources_json FROM asura_artifact_metadata WHERE artifact_id=?1",[aid],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
@@ -1438,6 +1440,67 @@ mod tests {
         assert!(dispatch(&root, &rt, "audit.export", json!({"limit":501}))
             .await
             .is_err());
+    }
+    #[tokio::test]
+    async fn artifact_revisions_are_immutable_scoped_and_validated() {
+        let (_tmp, root, rt) = setup();
+        call(&root, &rt, "enable", json!({"enabled":true,"confirm":true})).await;
+        let a = agent(&root, &rt, "Owner").await;
+        let b = agent(&root, &rt, "Other").await;
+        let s = Store::open(&root).unwrap();
+        let job = submit(&s, &json!({"agent_id":a,"objective":"Report"}), None).unwrap();
+        let art = artifact_with_format(
+            &s,
+            &root,
+            job["run_id"].as_str().unwrap(),
+            &a,
+            r#"{"count":1}"#,
+            "json",
+            &["source".into()],
+        )
+        .unwrap();
+        let id = &art["id"];
+        let request = json!({"agent_id":a,"id":id,"expected_sha256":art["sha256"],"content":r#"{"count":2}"#,"confirm":true});
+        let mut invalid = request.clone();
+        invalid["agent_id"] = json!(b);
+        assert!(dispatch(&root, &rt, "artifact.revise", invalid)
+            .await
+            .is_err());
+        let mut invalid = request.clone();
+        invalid["expected_sha256"] = json!("stale");
+        assert!(dispatch(&root, &rt, "artifact.revise", invalid)
+            .await
+            .is_err());
+        let mut invalid = request.clone();
+        invalid["content"] = json!("invalid JSON");
+        assert!(dispatch(&root, &rt, "artifact.revise", invalid)
+            .await
+            .is_err());
+        let next = call(&root, &rt, "artifact.revise", request.clone()).await;
+        assert_eq!(next["revision"], 2);
+        assert!(dispatch(&root, &rt, "artifact.revise", request)
+            .await
+            .is_err());
+        let history = call(
+            &root,
+            &rt,
+            "artifact.revisions",
+            json!({"agent_id":a,"id":next["id"]}),
+        )
+        .await;
+        assert_eq!(history.as_array().unwrap().len(), 2);
+        let old = call(&root, &rt, "artifact", json!({"id":id})).await;
+        let new = call(&root, &rt, "artifact", json!({"id":next["id"]})).await;
+        assert_eq!(old["text"], r#"{"count":1}"#);
+        assert_eq!(new["sources"][0], "source");
+        let diff = call(
+            &root,
+            &rt,
+            "artifact.compare",
+            json!({"agent_id":a,"id":id,"other_id":next["id"]}),
+        )
+        .await;
+        assert!(diff["diff"].as_str().unwrap().contains("count"));
     }
     #[tokio::test]
     async fn structured_artifacts_and_skill_fixtures() {
@@ -2218,7 +2281,7 @@ mod migration_and_policy_tests {
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 9);
+        assert_eq!(version, 10);
         let backups: Vec<_> = fs::read_dir(root.path.join("backups")).unwrap().collect();
         assert_eq!(backups.len(), 1);
         let backup = rusqlite::Connection::open(backups[0].as_ref().unwrap().path()).unwrap();
