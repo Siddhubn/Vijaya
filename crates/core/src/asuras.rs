@@ -31,6 +31,7 @@ pub use engine::execute;
 use engine::*;
 use workspace::*;
 mod notifications;
+mod portable_workspace;
 mod sandbox;
 mod schedule;
 mod skill_review;
@@ -771,8 +772,7 @@ fn deletion_preview(s: &Store, agent: &str) -> Result<Value> {
         let n: i64 = s.conn.query_row(sql, [agent], |r| r.get(0))?;
         counts.insert(label.into(), json!(n));
     }
-    let preview =
-        json!({"agent_id":agent,"revision":revision,"counts":counts,"backups_unchanged":true});
+    let preview = json!({"agent_id":agent,"revision":revision,"counts":counts,"backups_unchanged":true,"workspace_files_preserved":true});
     Ok(json!({"preview":preview,"token":digest(&serde_json::to_vec(&preview)?)}))
 }
 fn delete_agent(s: &Store, root: &PortableRoot, v: &Value) -> Result<Value> {
@@ -887,7 +887,9 @@ fn delete_agent(s: &Store, root: &PortableRoot, v: &Value) -> Result<Value> {
             remaining += 1;
         }
     }
-    Ok(json!({"deleted":agent,"artifact_files_remaining":remaining,"backups_unchanged":true}))
+    Ok(
+        json!({"deleted":agent,"artifact_files_remaining":remaining,"backups_unchanged":true,"workspace_files_preserved":true}),
+    )
 }
 
 pub async fn dispatch(root: &PortableRoot, rt: &Runtime, op: &str, v: Value) -> Result<Value> {
@@ -1001,6 +1003,7 @@ pub async fn dispatch(root: &PortableRoot, rt: &Runtime, op: &str, v: Value) -> 
         "thread"=>{let agent=field(&v,"agent_id",100)?;let cid=field(&v,"conversation_id",100)?;let _:String=s.conn.query_row("SELECT conversation_id FROM asura_threads WHERE agent_id=?1 AND conversation_id=?2",params![agent,cid],|r|r.get(0))?;rows(&s,"SELECT m.id,m.role,m.content,m.attachments_json,x.reply_to,m.created_at FROM messages m LEFT JOIN asura_message_meta x ON x.message_id=m.id WHERE m.conversation_id=?1 ORDER BY m.rowid LIMIT 256",&[&cid])},
         "threads.search"=>{let agent=field(&v,"agent_id",100)?;let q=field(&v,"query",500)?;
             rows(&s,"SELECT DISTINCT t.conversation_id,c.title,c.updated_at FROM asura_threads t JOIN conversations c ON c.id=t.conversation_id JOIN messages m ON m.conversation_id=c.id WHERE t.agent_id=?1 AND instr(lower(m.content),lower(?2))>0 ORDER BY c.updated_at DESC LIMIT 100",&[&agent,&q])},
+        "workspace.status"|"workspace.initialize"=>portable_workspace::dispatch(&s,root,&v,op),
         "grant"=>grant(&s,root,&v),
         "knowledge.available"=>{let agent=field(&v,"agent_id",100)?;profile(&s,agent)?;rows(&s,"SELECT d.id,coalesce(d.source_name,d.path) AS name,d.sha256 FROM documents d JOIN asura_knowledge g ON g.document_id=d.id WHERE g.agent_id=?1 AND g.revoked=0 ORDER BY d.id LIMIT 100",&[&agent])},
         "knowledge.documents"=>rows(&s,"SELECT id,coalesce(source_name,path) AS name,sha256 FROM documents ORDER BY created_at DESC LIMIT 100",&[]),
@@ -1454,6 +1457,59 @@ mod tests {
         assert!(dispatch(&root, &rt, "audit.export", json!({"limit":501}))
             .await
             .is_err());
+    }
+    #[tokio::test]
+    async fn portable_workspaces_are_scoped_and_reconnectable() {
+        let (_tmp, root, rt) = setup();
+        call(&root, &rt, "enable", json!({"enabled":true,"confirm":true})).await;
+        let a = agent(&root, &rt, "Owner").await;
+        let b = agent(&root, &rt, "Other").await;
+        assert!(
+            dispatch(&root, &rt, "workspace.initialize", json!({"agent_id":a}))
+                .await
+                .is_err()
+        );
+        let first = call(
+            &root,
+            &rt,
+            "workspace.initialize",
+            json!({"agent_id":a,"confirm":true}),
+        )
+        .await;
+        let second = call(
+            &root,
+            &rt,
+            "workspace.initialize",
+            json!({"agent_id":a,"confirm":true}),
+        )
+        .await;
+        assert_eq!(first["resource_id"], second["resource_id"]);
+        let s = Store::open(&root).unwrap();
+        assert!(resource(&s, &root, &b, first["resource_id"].as_str().unwrap()).is_err());
+        fs::write(
+            Path::new(first["path"].as_str().unwrap()).join("note.txt"),
+            "local",
+        )
+        .unwrap();
+        s.conn
+            .execute(
+                "UPDATE asura_resources SET revoked=1 WHERE id=?1",
+                [first["resource_id"].as_str()],
+            )
+            .unwrap();
+        let third = call(
+            &root,
+            &rt,
+            "workspace.initialize",
+            json!({"agent_id":a,"confirm":true}),
+        )
+        .await;
+        assert_ne!(first["resource_id"], third["resource_id"]);
+        assert_eq!(
+            fs::read_to_string(Path::new(third["path"].as_str().unwrap()).join("note.txt"))
+                .unwrap(),
+            "local"
+        );
     }
     #[test]
     fn skill_declarations_bound_plans_and_validate() {
@@ -2398,7 +2454,7 @@ mod migration_and_policy_tests {
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 11);
+        assert_eq!(version, 12);
         let backups: Vec<_> = fs::read_dir(root.path.join("backups")).unwrap().collect();
         assert_eq!(backups.len(), 1);
         let backup = rusqlite::Connection::open(backups[0].as_ref().unwrap().path()).unwrap();

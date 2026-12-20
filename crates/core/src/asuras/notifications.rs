@@ -18,7 +18,6 @@ fn config(v: &Value) -> Result<(bool, NaiveTime, NaiveTime, TimeZone)> {
 }
 fn active(v: &Value, now: chrono::DateTime<chrono::Utc>) -> Result<bool> {
     let (enabled, start, end, zone) = config(v)?;
-    use chrono::Timelike;
     let dt = zone.to_datetime(Timestamp::from_second(now.timestamp())?);
     let t = NaiveTime::from_hms_opt(dt.hour() as u32, dt.minute() as u32, 0)
         .context("Invalid local time")?;
