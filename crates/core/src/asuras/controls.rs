@@ -348,6 +348,30 @@ pub(super) fn mention_context(
                 let chunk:Option<String>=s.conn.query_row("SELECT content FROM chunks WHERE document_id=?1 ORDER BY chunk_index LIMIT 1",[id],|r|r.get(0)).optional()?;
                 context.push(json!({"type":"document","id":id,"text":chunk.unwrap_or_default().chars().take(1500).collect::<String>()}));
             }
+            "agent" => {
+                ensure!(id != agent, "Select another agent");
+                let (name, description): (String, String) = s
+                    .conn
+                    .query_row(
+                        "SELECT name,description FROM asura_agents WHERE id=?1 AND status='active'",
+                        [id],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .context("Active agent not found")?;
+                context.push(json!({"type":"agent","id":id,"name":name,"description":description}));
+            }
+            "skill" => {
+                let (name,revision,body):(String,i64,String)=s.conn.query_row(
+                    "SELECT name,revision,body FROM asura_skills WHERE id=?1 AND agent_id=?2 AND status='approved'",
+                    params![id,agent],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).context("Approved skill not available")?;
+                context.push(json!({"type":"skill","id":id,"name":name,"revision":revision,"instructions":body.chars().take(1500).collect::<String>()}));
+            }
+            "routine" => {
+                let (name,objective):(String,String)=s.conn.query_row(
+                    "SELECT name,objective FROM asura_routines WHERE id=?1 AND agent_id=?2 AND deleted_at IS NULL",
+                    params![id,agent],|r|Ok((r.get(0)?,r.get(1)?))).context("Routine not available")?;
+                context.push(json!({"type":"routine","id":id,"name":name,"objective":objective.chars().take(1500).collect::<String>()}));
+            }
             _ => bail!("Unknown mention type"),
         }
     }
