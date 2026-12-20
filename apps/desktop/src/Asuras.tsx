@@ -29,6 +29,7 @@ export default function Asuras({models}:{models:{id:string;name:string}[]}){
  const [availableArtifacts,setAvailableArtifacts]=useState<Row[]>([]),[taskArtifacts,setTaskArtifacts]=useState<string[]>([]);
  const [customTools,setCustomTools]=useState<Row[]>([]),[taskTools,setTaskTools]=useState<string[]>([]);
  const [toolName,setToolName]=useState(''),[toolBase,setToolBase]=useState('fs.stat'),[toolDescription,setToolDescription]=useState(''),[toolFixture,setToolFixture]=useState('{"args":{"text":"hello"},"expected":5}');
+ const [pruneBefore,setPruneBefore]=useState(()=>new Date(Date.now()-30*86400000).toISOString()),[prunePreview,setPrunePreview]=useState<Row|null>(null);
  const [expiry,setExpiry]=useState('');
  const [criteria,setCriteria]=useState('');
  const [format,setFormat]=useState('markdown'),[shared,setShared]=useState<Row[]>([]),[audit,setAudit]=useState<Row|null>(null);
@@ -190,6 +191,10 @@ export default function Asuras({models}:{models:{id:string;name:string}[]}){
    {detail&&<pre>{JSON.stringify(detail,null,2)}</pre>}
   </section>}
   {tab==='Audit'&&<section><h3>Redacted audit log</h3><p>Exports omit prompts, memory and tool output.</p>
+   <button disabled={busy} onClick={()=>void guard(async()=>{const data=await api('diagnostics.export');const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='vijaya-diagnostics.json';a.click();URL.revokeObjectURL(url);setNotice('Redacted diagnostics saved.')})}>Save support diagnostics</button>
+   <label>Remove telemetry before (RFC 3339)<input value={pruneBefore} onChange={e=>{setPruneBefore(e.target.value);setPrunePreview(null)}}/></label>
+   <button disabled={busy} onClick={()=>void guard(async()=>setPrunePreview(await api('diagnostics.prune.preview',{before:pruneBefore})))}>Preview telemetry removal</button>
+   {prunePreview&&<><p>{prunePreview.count} telemetry events eligible. Decisions and transcripts are retained.</p><button className="danger" onClick={()=>{if(confirm('Remove the previewed telemetry?'))void guard(async()=>{await api('diagnostics.prune',{before:pruneBefore,token:prunePreview.token,confirm:true});setPrunePreview(null);setNotice('Telemetry removed.')})}}>Remove previewed telemetry</button></>}
    {audit&&<><pre>{JSON.stringify(audit.entries,null,2)}</pre><button disabled={!audit.entries?.length} onClick={()=>void guard(async()=>setAudit(await api('audit.export',{after:audit.next})))}>Next page</button><button onClick={()=>{const blob=new Blob([JSON.stringify(audit,null,2)],{type:'application/json'});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download='vijaya-audit-page.json';a.click();URL.revokeObjectURL(url)}}>Save this page</button></>}
   </section>}
   {tab==='Artifacts'&&<section><h3>Reports</h3>{items.map(a=><div className="item" key={a.id}><div><strong>{a.title}</strong><small>{a.sha256}</small></div><button onClick={()=>void guard(async()=>{setDetail(await api('artifact',{id:a.id}));setExportId(a.id)})}>Preview</button>{a.agent_id===selected&&<button onClick={()=>{const target=prompt('Share with agent ID: '+agents.filter(x=>x.id!==selected&&x.status==='active').map(x=>x.name+' '+x.id).join(', '));if(target&&confirm('Grant this agent access to the artifact?'))void guard(async()=>{await api('artifact.grant',{id:a.id,owner_id:selected,agent_id:target,confirm:true});setNotice('Artifact shared.')})}}>Share</button>}</div>)}
