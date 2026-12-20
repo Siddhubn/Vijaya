@@ -32,6 +32,7 @@ use engine::*;
 use workspace::*;
 mod sandbox;
 mod schedule;
+mod suggestions;
 mod tools;
 mod web;
 #[cfg(windows)]
@@ -1115,6 +1116,7 @@ pub async fn dispatch(root: &PortableRoot, rt: &Runtime, op: &str, v: Value) -> 
                 s.conn.execute("UPDATE asura_skills SET test_result=?1 WHERE id=?2",params![result.to_string(),sid])?;"tested"}else{ensure!(state=="tested" && v["confirm"]==true,"Review tested skill first");"approved"};
             s.conn.execute("UPDATE asura_skills SET status=?1 WHERE id=?2",params![next,sid])?;Ok(json!({"status":next,"validation":"Schema and optional deterministic fixtures"}))
         },
+        "suggestion.list"|"suggestion.dismiss"|"suggestion.mute"=>suggestions::dispatch(&s,&v,op),
         "routine.create"=>routine(&s,&v),
         "routine.run"=>{
             ensure!(v["confirm"]==true,"Confirm routine execution");
@@ -1440,6 +1442,69 @@ mod tests {
         assert!(dispatch(&root, &rt, "audit.export", json!({"limit":501}))
             .await
             .is_err());
+    }
+    #[tokio::test]
+    async fn routine_suggestions_require_history_and_respect_dismissal_and_mute() {
+        let (_tmp, root, rt) = setup();
+        call(&root, &rt, "enable", json!({"enabled":true,"confirm":true})).await;
+        let a = agent(&root, &rt, "Owner").await;
+        let b = agent(&root, &rt, "Other").await;
+        let s = Store::open(&root).unwrap();
+        for day in 1..=2 {
+            let job = submit(
+                &s,
+                &json!({"agent_id":a,"objective":"Review weekly notes"}),
+                None,
+            )
+            .unwrap();
+            let date = (chrono::Utc::now() - chrono::Duration::days(day)).to_rfc3339();
+            s.conn
+                .execute(
+                    "UPDATE asura_runs SET status='succeeded',created_at=?1 WHERE id=?2",
+                    params![date, job["run_id"].as_str()],
+                )
+                .unwrap();
+        }
+        let list = call(&root, &rt, "suggestion.list", json!({"agent_id":a})).await;
+        let key = &list["suggestions"][0]["key"];
+        assert!(key.is_string());
+        assert_eq!(
+            call(&root, &rt, "suggestion.list", json!({"agent_id":b})).await["suggestions"]
+                .as_array()
+                .unwrap()
+                .len(),
+            0
+        );
+        call(
+            &root,
+            &rt,
+            "suggestion.dismiss",
+            json!({"agent_id":a,"key":key,"confirm":true}),
+        )
+        .await;
+        assert_eq!(
+            call(&root, &rt, "suggestion.list", json!({"agent_id":a})).await["suggestions"]
+                .as_array()
+                .unwrap()
+                .len(),
+            0
+        );
+        call(
+            &root,
+            &rt,
+            "suggestion.mute",
+            json!({"agent_id":a,"muted":true,"confirm":true}),
+        )
+        .await;
+        assert_eq!(
+            call(&root, &rt, "suggestion.list", json!({"agent_id":a})).await["muted"],
+            true
+        );
+        let count: i64 = s
+            .conn
+            .query_row("SELECT count(*) FROM asura_routines", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0);
     }
     #[tokio::test]
     async fn artifact_revisions_are_immutable_scoped_and_validated() {
@@ -2281,7 +2346,7 @@ mod migration_and_policy_tests {
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 10);
+        assert_eq!(version, 11);
         let backups: Vec<_> = fs::read_dir(root.path.join("backups")).unwrap().collect();
         assert_eq!(backups.len(), 1);
         let backup = rusqlite::Connection::open(backups[0].as_ref().unwrap().path()).unwrap();
