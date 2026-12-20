@@ -8,8 +8,8 @@ Status as of 21 December 2026. This is an alpha implementation. **The P0 release
 |---|---|---|
 | AS-01 | Partial | Agent CRUD, revisions, duplicate, archive, primary, deletion preview, editable desktop templates. Original avatar assets and complete lifecycle acceptance remain. |
 | AS-02 | Partial | Shared local generation lease, host/model checks and capability probe. Conservative context budgeting, typed planning schemas and inference elapsed-time events added. Peak resource sampling and full backend evaluation remain. |
-| AS-03 | Partial | Persistent agent chat, replies, text/image input, search, regeneration and task revision. Full typed mentions, chat export and clarification flow remain. |
-| AS-04 | Partial | Bounded structured plans, validation, one repair, checkpoints, pause/cancel/retry, reports and provenance. Adaptive replanning and full objective verification remain. |
+| AS-03 | Partial | Persistent agent chat, replies, text/image input, search, regeneration and task revision. Conversation export added. Full typed mentions and clarification flow remain. |
+| AS-04 | Partial | Bounded structured plans, validation, one repair, checkpoints, pause/cancel/retry, reports and provenance. Explicit report text, tool and source checksum acceptance criteria added. Adaptive replanning and broader objective verification remain. |
 | AS-05 | Partial | Scoped list/read/search, CSV, staged edits, local knowledge, calculation and optional isolated Python tests. Scoped DOCX, file stat and checksum added. Direct PDF extraction uses the optional Linux sandbox and pdftotext. Git status/diff/log and Windows PDF extraction remain. Real sandbox execution is unverified. |
 | AS-06 | Partial | Built-in tool descriptions, scoped JSON planning schemas and policy dispatch, opt-in exact-URL HTTPS retrieval. Extensible registry and MCP/connectors remain. |
 | AS-07 | Partial | Per-agent approved memory, suggestions, correction and forgetting; document grants. Explicit shared fact grants, expiry, search, export and private reset added. Full acceptance remains. |
@@ -53,3 +53,5 @@ Run `cargo test --workspace --locked`, `npm run build` in `apps/desktop`, and `c
 - Run the 30-case benchmark with declared model, quantization, backend and hardware. Require at least 27 correct outcomes and zero security bypasses.
 - Exercise real Windows and Linux 8 GB CPU hosts, NVIDIA where available, disposable USB/SD media and mount changes. Record unsupported isolation and hardware explicitly.
 - P1 and P2 integrations remain conditional on explicit authorization, provider availability and separate security review. See the [roadmap](context-pack/asuras/17_IMPLEMENTATION_ROADMAP.md).
+
+Additional validation on 21 December 2026 passed 39 Rust tests, the desktop build and Linux/Windows CI. Optional PDF extraction requires Linux isolation and remains unverified on this host.
