@@ -130,6 +130,8 @@ enum AsurasCmd {
         delegates: Vec<String>,
         #[arg(long, default_value = "live")]
         mode: String,
+        #[arg(long, default_value = "markdown")]
+        format: String,
         #[arg(long)]
         wait: bool,
     },
@@ -347,10 +349,11 @@ async fn run() -> Result<()> {
                     resources,
                     delegates,
                     mode,
+                    format,
                     wait,
                 } => {
                     let rt = Runtime::new(root.clone());
-                    let job=vijaya_core::asuras::dispatch(&root,&rt,"submit",json!({"agent_id":agent_id,"objective":goal,"resources":resources,"delegates":delegates,"mode":mode})).await?;
+                    let job=vijaya_core::asuras::dispatch(&root,&rt,"submit",json!({"agent_id":agent_id,"objective":goal,"resources":resources,"delegates":delegates,"mode":mode,"format":format})).await?;
                     if wait {
                         return print(
                             vijaya_core::asuras::dispatch(

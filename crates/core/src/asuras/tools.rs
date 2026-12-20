@@ -4,6 +4,8 @@ use serde_json::{json, Value};
 pub const NAMES: &[&str] = &[
     "fs.list",
     "fs.read_text",
+    "fs.stat",
+    "fs.checksum",
     "fs.stage_edit",
     "fs.search",
     "csv.inspect",
@@ -11,6 +13,7 @@ pub const NAMES: &[&str] = &[
     "memory.propose",
     "web.fetch",
     "knowledge.query",
+    "artifact.read",
     "asura.delegate",
 ];
 
@@ -22,6 +25,7 @@ pub fn plan_schema(
     delegates: &[String],
     urls: &[String],
     documents: &[String],
+    artifacts: &[String],
 ) -> Value {
     let string = json!({"type":"string","maxLength":512});
     let choice = |values: &[String]| json!({"type":"string","enum":values});
@@ -39,7 +43,7 @@ pub fn plan_schema(
     };
     if !resources.is_empty() {
         let rid = choice(resources);
-        for name in ["fs.list", "fs.read_text"] {
+        for name in ["fs.list", "fs.read_text", "fs.stat", "fs.checksum"] {
             add(
                 name,
                 object(
@@ -90,6 +94,12 @@ pub fn plan_schema(
             ),
         );
     }
+    if !artifacts.is_empty() {
+        add(
+            "artifact.read",
+            object(json!({"artifact_id":choice(artifacts)}), &["artifact_id"]),
+        );
+    }
     if !delegates.is_empty() {
         add(
             "asura.delegate",
@@ -123,6 +133,24 @@ pub fn manifest() -> Value {
             "granted_directory",
             "safe",
             15,
+            false,
+        ),
+        (
+            "fs.stat",
+            &["resource_id", "relative"][..],
+            "read",
+            "granted_directory",
+            "safe",
+            15,
+            false,
+        ),
+        (
+            "fs.checksum",
+            &["resource_id", "relative"][..],
+            "read",
+            "granted_directory",
+            "safe",
+            30,
             false,
         ),
         (
@@ -184,6 +212,15 @@ pub fn manifest() -> Value {
             &["document_id", "query"][..],
             "read",
             "granted_document",
+            "safe",
+            15,
+            false,
+        ),
+        (
+            "artifact.read",
+            &["artifact_id"][..],
+            "read",
+            "granted_artifact",
             "safe",
             15,
             false,

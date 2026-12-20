@@ -1,19 +1,74 @@
 use super::*;
 
-pub(super) fn artifact(
+pub(super) fn validate_report(text: &str, format: &str) -> Result<()> {
+    ensure!(
+        !text.trim().is_empty() && text.len() <= MAX_TEXT,
+        "Invalid artifact"
+    );
+    match format {
+        "markdown" => {}
+        "json" => {
+            let value: Value = serde_json::from_str(text)?;
+            ensure!(
+                value.is_object() || value.is_array(),
+                "JSON report must be an object or array"
+            );
+        }
+        "csv" => {
+            let mut reader = csv::ReaderBuilder::new()
+                .has_headers(false)
+                .from_reader(text.as_bytes());
+            let mut count = 0;
+            for record in reader.records() {
+                let record = record?;
+                ensure!(!record.is_empty(), "Empty CSV row");
+                for cell in record.iter() {
+                    let cell = cell.trim_start();
+                    ensure!(
+                        !cell.starts_with(['=', '+', '-', '@']) || cell.parse::<f64>().is_ok(),
+                        "Unsafe spreadsheet formula"
+                    );
+                }
+                count += 1;
+            }
+            ensure!(count > 0, "Empty CSV report");
+        }
+        "diff" => {
+            ensure!(
+                text.lines().any(|l| l.starts_with("--- "))
+                    && text.lines().any(|l| l.starts_with("+++ "))
+                    && text.lines().any(|l| l.starts_with("@@ ")),
+                "Invalid unified diff"
+            );
+        }
+        _ => bail!("Unsupported report format"),
+    }
+    Ok(())
+}
+pub(super) fn artifact_with_format(
     s: &Store,
     root: &PortableRoot,
     run: &str,
     agent: &str,
     text: &str,
+    format: &str,
+    sources: &[String],
 ) -> Result<Value> {
+    validate_report(text, format)?;
+    let extension = match format {
+        "markdown" => "md",
+        "json" => "json",
+        "csv" => "csv",
+        "diff" => "diff",
+        _ => bail!("Unsupported report format"),
+    };
     ensure!(
         !text.trim().is_empty() && text.len() <= MAX_TEXT,
         "Invalid artifact"
     );
     root.validate_identity()?;
     let aid = id();
-    let relative = format!("state/asura-artifacts/{aid}.md");
+    let relative = format!("state/asura-artifacts/{aid}.{extension}");
     let dir = root.path.join("state/asura-artifacts");
     if dir.exists() {
         ensure!(
@@ -37,6 +92,10 @@ pub(super) fn artifact(
             now()
         ],
     )?;
+    s.conn.execute(
+        "INSERT INTO asura_artifact_metadata VALUES (?1,?2,?3)",
+        params![aid, format, serde_json::to_string(sources)?],
+    )?;
     event(
         s,
         Some(run),
@@ -44,7 +103,7 @@ pub(super) fn artifact(
         "artifact.created",
         json!({"id":aid,"sha256":hash}),
     )?;
-    Ok(json!({"id":aid,"sha256":hash,"size":text.len()}))
+    Ok(json!({"id":aid,"sha256":hash,"size":text.len(),"format":format}))
 }
 pub(super) fn artifact_content(
     s: &Store,

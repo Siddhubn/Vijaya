@@ -130,21 +130,13 @@ impl Runtime {
         let rec = registry::recommend(&[m.clone()], &h).remove(0);
         anyhow::ensure!(rec.compatible, "{}", rec.reason);
         let cfg = Config::load(&self.root.path)?;
-        let context = cfg
-            .inference
-            .default_context_tokens
-            .min(
-                m.metadata
-                    .context_tokens
-                    .unwrap_or(8192)
-                    .min(u32::MAX as u64) as u32,
-            )
-            .min(if h.memory.available_bytes < 12 * 1024 * 1024 * 1024 {
-                2048
-            } else {
-                8192
-            })
-            .max(128);
+        let context = context_budget(
+            cfg.inference.default_context_tokens,
+            m.metadata.context_tokens,
+            m.metadata.block_count,
+            rec.estimated_bytes,
+            h.memory.available_bytes,
+        )?;
         let requested = std::env::var("VIJAYA_BACKEND").unwrap_or_else(|_| "auto".into());
         anyhow::ensure!(
             ["auto", "cpu", "cuda", "vulkan"].contains(&requested.as_str()),
@@ -398,4 +390,47 @@ pub async fn collect_stream(
         }
     }
     Ok(output)
+}
+
+// Conservative RAM-only estimate. GPU offload may improve capacity, but is not
+// counted as guaranteed free system memory.
+fn context_budget(
+    requested: u32,
+    model_limit: Option<u64>,
+    layers: Option<u64>,
+    resident: u64,
+    available: u64,
+) -> Result<u32> {
+    const GIB: u64 = 1024 * 1024 * 1024;
+    let reserve = (2 * GIB).min(available / 3);
+    let kv_budget = available.saturating_sub(reserve).saturating_sub(resident);
+    let per_token = layers.unwrap_or(48).clamp(1, 256).saturating_mul(16 * 1024);
+    let capacity = (kv_budget / per_token).min(u32::MAX as u64) as u32;
+    anyhow::ensure!(
+        capacity >= 128,
+        "Insufficient memory for a local model context"
+    );
+    Ok(requested
+        .min(model_limit.unwrap_or(8192).min(u32::MAX as u64) as u32)
+        .min(if available < 12 * GIB { 2048 } else { 8192 })
+        .min(capacity)
+        .max(128))
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+    #[test]
+    fn context_respects_memory_and_model_limits() {
+        let gib = 1024 * 1024 * 1024;
+        assert!(context_budget(8192, None, Some(32), 4 * gib, 4 * gib).is_err());
+        assert_eq!(
+            context_budget(8192, Some(512), Some(32), 2 * gib, 8 * gib).unwrap(),
+            512
+        );
+        assert_eq!(
+            context_budget(8192, None, Some(32), 2 * gib, 8 * gib).unwrap(),
+            2048
+        );
+    }
 }

@@ -16,6 +16,7 @@ use std::{
     time::Duration,
 };
 
+mod controls;
 mod effects;
 mod engine;
 mod workspace;
@@ -318,6 +319,12 @@ fn submit(s: &Store, v: &Value, parent: Option<&str>) -> Result<Value> {
     for doc in &documents {
         let _:String=s.conn.query_row("SELECT document_id FROM asura_knowledge WHERE agent_id=?1 AND document_id=?2 AND revoked=0",params![agent,doc],|r|r.get(0)).context("Document not granted")?;
     }
+    let artifacts: Vec<String> =
+        serde_json::from_value(v.get("artifacts").cloned().unwrap_or_else(|| json!([])))?;
+    ensure!(artifacts.len() <= 16, "Too many artifacts");
+    for aid in &artifacts {
+        controls::require_artifact(s, agent, aid)?;
+    }
     let skill_id = v["skill_id"].as_str();
     if let Some(skill) = skill_id {
         let _: String = s
@@ -329,18 +336,35 @@ fn submit(s: &Store, v: &Value, parent: Option<&str>) -> Result<Value> {
             )
             .context("Select an approved skill for this agent")?;
     }
+    let format = v["format"].as_str().unwrap_or("markdown");
+    ensure!(
+        ["markdown", "json", "csv", "diff"].contains(&format),
+        "Invalid output format"
+    );
     let mode = v["mode"].as_str().unwrap_or("live");
     ensure!(
         ["live", "plan", "dry_run"].contains(&mode),
         "Invalid task mode"
     );
     let hash = digest(&serde_json::to_vec(
-        &json!({"agent":agent,"objective":objective,"parent":parent,"resources":resources,"delegates":delegates,"urls":urls,"documents":documents,"skill":skill_id,"mode":mode}),
+        &json!({"agent":agent,"objective":objective,"parent":parent,"resources":resources,"delegates":delegates,"urls":urls,"documents":documents,"skill":skill_id,"mode":mode,"format":format,"artifacts":artifacts}),
     )?);
     if let Some(k) = key {
         let old:Option<(String,String)>=s.conn.query_row("SELECT t.request_digest,r.id FROM asura_tasks t JOIN asura_runs r ON r.task_id=t.id WHERE t.request_key=?1 AND r.parent_id IS ?2 LIMIT 1",params![k,parent],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
         if let Some((h, run)) = old {
-            ensure!(h == hash, "Idempotency key conflicts with another request");
+            let legacy_matches = if format == "markdown" && artifacts.is_empty() {
+                let legacy = digest(&serde_json::to_vec(
+                    &json!({"agent":agent,"objective":objective,"parent":parent,"resources":resources,"delegates":delegates,"urls":urls,"documents":documents,"skill":skill_id,"mode":mode}),
+                )?);
+                let legacy_run: bool = s.conn.query_row("SELECT NOT EXISTS(SELECT 1 FROM asura_task_outputs o JOIN asura_runs r ON r.task_id=o.task_id WHERE r.id=?1)",[&run],|r|r.get(0))?;
+                legacy_run && h == legacy
+            } else {
+                false
+            };
+            ensure!(
+                h == hash || legacy_matches,
+                "Idempotency key conflicts with another request"
+            );
             return Ok(json!({"run_id":run,"existing":true}));
         }
     }
@@ -365,6 +389,16 @@ fn submit(s: &Store, v: &Value, parent: Option<&str>) -> Result<Value> {
             t
         ],
     )?;
+    tx.execute(
+        "INSERT INTO asura_task_outputs VALUES (?1,?2)",
+        params![task, format],
+    )?;
+    for aid in &artifacts {
+        tx.execute(
+            "INSERT INTO asura_task_artifacts VALUES (?1,?2)",
+            params![task, aid],
+        )?;
+    }
     tx.execute("INSERT INTO asura_runs(id,task_id,parent_id,profile_revision,status,model,steps,created_at,updated_at,error) VALUES (?1,?2,?3,?4,'queued',NULL,0,?5,?5,NULL)",params![run,task,parent,rev,t])?;
     tx.execute("INSERT INTO asura_events(run_id,agent_id,kind,payload,created_at) VALUES (?1,?2,'queued','{}',?3)",params![run,agent,t])?;
     tx.commit()?;
@@ -418,6 +452,7 @@ fn memory(s: &Store, v: &Value) -> Result<Value> {
     let body = field(v, "body", MAX_TEXT)?;
     let source = field(v, "source", 500)?;
     reject_secrets(body)?;
+    reject_secrets(source)?;
     ensure!(v["confirm"] == true, "Review memory before saving");
     let mid = id();
     let expiry = if let Some(value) = v["expires_at"].as_str() {
@@ -682,6 +717,12 @@ fn delete_agent(s: &Store, root: &PortableRoot, v: &Value) -> Result<Value> {
         linked == 0,
         "Cross-agent history is referenced; retain this archived agent"
     );
+    let shared_refs:i64=s.conn.query_row("SELECT count(*) FROM asura_task_artifacts x JOIN asura_artifacts a ON a.id=x.artifact_id JOIN asura_tasks t ON t.id=x.task_id WHERE a.agent_id=?1 AND t.agent_id<>?1",[agent],|r|r.get(0))?;
+    ensure!(
+        shared_refs == 0,
+        "Artifacts are referenced by another agent; retain this archived agent"
+    );
+    s.conn.execute("DELETE FROM asura_task_artifacts WHERE task_id IN (SELECT id FROM asura_tasks WHERE agent_id=?1)",[agent])?;
     let artifact_paths = rows(
         s,
         "SELECT relative_path FROM asura_artifacts WHERE agent_id=?1",
@@ -754,7 +795,11 @@ fn delete_agent(s: &Store, root: &PortableRoot, v: &Value) -> Result<Value> {
         let valid = Path::new(rel)
             .file_name()
             .and_then(|x| x.to_str())
-            .and_then(|x| x.strip_suffix(".md"))
+            .and_then(|x| {
+                x.rsplit_once('.')
+                    .filter(|(_, ext)| ["md", "json", "csv", "diff"].contains(ext))
+                    .map(|(stem, _)| stem)
+            })
             .is_some_and(|x| uuid::Uuid::parse_str(x).is_ok());
         if !valid
             || !rel.starts_with("state/asura-artifacts/")
@@ -898,15 +943,15 @@ pub async fn dispatch(root: &PortableRoot, rt: &Runtime, op: &str, v: Value) -> 
         "steer"=>{
             let run=field(&v,"id",100)?;let objective=field(&v,"objective",16000)?;
             let expected=field(&v,"expected_updated_at",100)?;
-            let (agent,res,del,urls,docs,skill,status,updated,mode):(String,String,String,String,String,Option<String>,String,String,String)=s.conn.query_row(
-              "SELECT t.agent_id,t.resources_json,t.delegates_json,t.urls_json,t.documents_json,t.skill_id,r.status,r.updated_at,t.mode FROM asura_runs r JOIN asura_tasks t ON t.id=r.task_id WHERE r.id=?1 AND r.parent_id IS NULL",
-              [run],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?,r.get(8)?)))?;
+            let (agent,res,del,urls,docs,skill,status,updated,mode,format):(String,String,String,String,String,Option<String>,String,String,String,String)=s.conn.query_row(
+              "SELECT t.agent_id,t.resources_json,t.delegates_json,t.urls_json,t.documents_json,t.skill_id,r.status,r.updated_at,t.mode,coalesce((SELECT format FROM asura_task_outputs WHERE task_id=t.id),'markdown') FROM asura_runs r JOIN asura_tasks t ON t.id=r.task_id WHERE r.id=?1 AND r.parent_id IS NULL",
+              [run],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?,r.get(8)?,r.get(9)?)))?;
             ensure!(updated==expected && ["queued","preparing","planning","running","paused","planned"].contains(&status.as_str()),"Run changed");
             let urls:Value=serde_json::from_str(&urls)?;
             if urls.as_array().is_some_and(|a|!a.is_empty()){ensure!(v["web_confirm"]==true,"Confirm online URLs for revised task");}
             let job=submit(&s,&json!({"agent_id":agent,"objective":objective,"resources":serde_json::from_str::<Value>(&res)?,
                 "delegates":serde_json::from_str::<Value>(&del)?,"urls":urls,"web_confirm":v["web_confirm"],
-                "documents":serde_json::from_str::<Value>(&docs)?,"skill_id":skill,"mode":mode}),None)?;
+                "documents":serde_json::from_str::<Value>(&docs)?,"skill_id":skill,"mode":mode,"format":format,"artifacts":controls::task_artifacts(&s,run)?}),None)?;
             let changed=s.conn.execute("UPDATE asura_runs SET status='cancelled',updated_at=?1 WHERE id=?2 AND updated_at=?3 AND status=?4",params![now(),run,expected,status])?;
             let new_run=job["run_id"].as_str().context("Missing run")?;
             if changed!=1 {s.conn.execute("UPDATE asura_runs SET status='cancelled',error='Steering conflict' WHERE id=?1",[new_run])?;bail!("Run changed");}
@@ -916,27 +961,48 @@ pub async fn dispatch(root: &PortableRoot, rt: &Runtime, op: &str, v: Value) -> 
         },
         "retry"=>{
             let run=field(&v,"id",100)?;let _lock=lock_run(root,run)?;
-            let (agent,obj,res,del,urls,docs,skill,mode,status):(String,String,String,String,String,String,Option<String>,String,String)=s.conn.query_row("SELECT t.agent_id,t.objective,t.resources_json,t.delegates_json,t.urls_json,t.documents_json,t.skill_id,t.mode,r.status FROM asura_runs r JOIN asura_tasks t ON t.id=r.task_id WHERE r.id=?1",[run],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?,r.get(8)?)))?;
+            let (agent,obj,res,del,urls,docs,skill,mode,status,format):(String,String,String,String,String,String,Option<String>,String,String,String)=s.conn.query_row("SELECT t.agent_id,t.objective,t.resources_json,t.delegates_json,t.urls_json,t.documents_json,t.skill_id,t.mode,r.status,coalesce((SELECT format FROM asura_task_outputs WHERE task_id=t.id),'markdown') FROM asura_runs r JOIN asura_tasks t ON t.id=r.task_id WHERE r.id=?1",[run],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?,r.get(8)?,r.get(9)?)))?;
             ensure!(["blocked","interrupted","cancelled"].contains(&status.as_str()),"Run cannot be retried");
             let uncertain:i64=s.conn.query_row("SELECT count(*) FROM asura_effects WHERE run_id=?1 AND state IN ('dispatched','uncertain')",[run],|r|r.get(0))?;
             ensure!(uncertain==0,"Reconcile uncertain effects before retry");
             let urls:Value=serde_json::from_str(&urls)?;
             if urls.as_array().is_some_and(|a|!a.is_empty()){ensure!(v["web_confirm"]==true,"Confirm online URLs before retry");}
             let job=submit(&s,&json!({"agent_id":agent,"objective":obj,"resources":serde_json::from_str::<Value>(&res)?,
-                "delegates":serde_json::from_str::<Value>(&del)?,"urls":urls,"web_confirm":v["web_confirm"],"documents":serde_json::from_str::<Value>(&docs)?,"skill_id":skill,"mode":mode}),None)?;
+                "delegates":serde_json::from_str::<Value>(&del)?,"urls":urls,"web_confirm":v["web_confirm"],"documents":serde_json::from_str::<Value>(&docs)?,"skill_id":skill,"mode":mode,"format":format,"artifacts":controls::task_artifacts(&s,run)?}),None)?;
             s.conn.execute("UPDATE asura_runs SET retry_of=?1 WHERE id=?2",params![run,job["run_id"].as_str()])?;
             Ok(job)
+        },
+        "shared-memory.add"|"shared-memory.list"|"shared-memory.grant"|"shared-memory.revoke"|"shared-memory.forget"=>controls::shared(&s,&v,op),
+        "audit.export"=>controls::audit(&s,&v),
+        "artifact.available"|"artifact.grant"|"artifact.revoke"=>controls::artifact_access(&s,&v,op),
+        "skill.assign"|"skill.rollback"=>controls::skill_copy(&s,&v,op),
+        "memory.export"=>{
+            let agent=field(&v,"agent_id",100)?;profile(&s,agent)?;
+            Ok(json!({"schema":"asuras.memory/v1","agent_id":agent,"private":rows(&s,"SELECT id,body,source,status,expires_at,created_at FROM asura_memory WHERE agent_id=?1 ORDER BY created_at",&[&agent])?,
+                "shared":rows(&s,"SELECT m.* FROM asura_shared_memory m JOIN asura_shared_memory_grants g ON g.memory_id=m.id WHERE g.agent_id=?1 ORDER BY m.created_at",&[&agent])?}))
+        },
+        "memory.reset"=>{
+            ensure!(v["confirm"]==true,"Confirm private memory reset");
+            let agent=field(&v,"agent_id",100)?;profile(&s,agent)?;
+            let tx=s.conn.unchecked_transaction()?;
+            tx.execute("UPDATE asura_memory SET supersedes=NULL WHERE agent_id=?1",[agent])?;
+            let count=tx.execute("DELETE FROM asura_memory WHERE agent_id=?1",[agent])?;
+            tx.commit()?;
+            event(&s,None,Some(agent),"memory.reset",json!({"count":count}))?;
+            Ok(json!({"removed":count}))
         },
         "memory.add"=>memory(&s,&v),
         "memory.suggest"=>{
             let agent=field(&v,"agent_id",100)?;profile(&s,agent)?;
-            let body=field(&v,"body",MAX_TEXT)?;reject_secrets(body)?;let source=field(&v,"source",500)?;let mid=id();
+            let body=field(&v,"body",MAX_TEXT)?;reject_secrets(body)?;let source=field(&v,"source",500)?;reject_secrets(source)?;let mid=id();
             s.conn.execute("INSERT INTO asura_memory(id,agent_id,body,source,status,created_at) VALUES (?1,?2,?3,?4,'suggested',?5)",params![mid,agent,body,source,now()])?;
             Ok(json!({"id":mid,"status":"suggested"}))
         },
         "memory.approve"|"memory.reject"|"memory.correct"=>memory_review(&s,&v,op),
         "memory.all"=>{let agent=field(&v,"agent_id",100)?;rows(&s,"SELECT * FROM asura_memory WHERE agent_id=?1 ORDER BY created_at DESC LIMIT 100",&[&agent])},
-        "memory.list"=>{let agent=field(&v,"agent_id",100)?;profile(&s,agent)?;rows(&s,"SELECT * FROM asura_memory WHERE agent_id=?1 AND status='approved' ORDER BY created_at DESC LIMIT 100",&[&agent])},
+        "memory.list"=>{let agent=field(&v,"agent_id",100)?;profile(&s,agent)?;
+            let query=v["query"].as_str().unwrap_or("");ensure!(query.len()<=500,"Search too long");
+            rows(&s,"SELECT * FROM asura_memory WHERE agent_id=?1 AND status='approved' AND (instr(lower(body),lower(?2))>0 OR instr(lower(source),lower(?2))>0) ORDER BY created_at DESC LIMIT 100",&[&agent,&query])},
         "memory.forget"=>{ensure!(v["confirm"]==true,"Confirmation required");let mid=field(&v,"id",100)?;
             s.conn.execute("UPDATE asura_memory SET supersedes=NULL WHERE supersedes=?1",[mid])?;
             ensure!(s.conn.execute("DELETE FROM asura_memory WHERE id=?1",[mid])?==1,"Memory not found");event(&s,None,None,"memory.forgotten",json!({"id":mid}))?;Ok(json!({"forgotten":mid}))},
@@ -960,8 +1026,10 @@ pub async fn dispatch(root: &PortableRoot, rt: &Runtime, op: &str, v: Value) -> 
             let sid=field(&v,"id",100)?;
             let (body,state):(String,String)=s.conn.query_row("SELECT body,status FROM asura_skills WHERE id=?1",[sid],|r|Ok((r.get(0)?,r.get(1)?)))?;
             let next=if op=="skill.test" {ensure!(state=="draft","Invalid skill draft");let manifest=validate_skill_body(&body)?;
-                s.conn.execute("UPDATE asura_skills SET test_result=?1 WHERE id=?2",params![json!({"validation":"schema and tool allowlist","digest":digest(manifest.to_string().as_bytes())}).to_string(),sid])?;"tested"}else{ensure!(state=="tested" && v["confirm"]==true,"Review tested skill first");"approved"};
-            s.conn.execute("UPDATE asura_skills SET status=?1 WHERE id=?2",params![next,sid])?;Ok(json!({"status":next,"validation":"Text and lifecycle validation only"}))
+                let mut result=controls::test_skill(&manifest)?;
+                result["digest"]=json!(digest(manifest.to_string().as_bytes()));
+                s.conn.execute("UPDATE asura_skills SET test_result=?1 WHERE id=?2",params![result.to_string(),sid])?;"tested"}else{ensure!(state=="tested" && v["confirm"]==true,"Review tested skill first");"approved"};
+            s.conn.execute("UPDATE asura_skills SET status=?1 WHERE id=?2",params![next,sid])?;Ok(json!({"status":next,"validation":"Schema and optional deterministic fixtures"}))
         },
         "routine.create"=>routine(&s,&v),
         "routine.list"=>rows(&s,"SELECT * FROM asura_routines WHERE deleted_at IS NULL ORDER BY created_at DESC LIMIT 100",&[]),
@@ -983,7 +1051,10 @@ pub async fn dispatch(root: &PortableRoot, rt: &Runtime, op: &str, v: Value) -> 
         "notifications"=>rows(&s,"SELECT * FROM asura_notifications ORDER BY created_at DESC LIMIT 100",&[]),
         "notification.read"=>{s.conn.execute("UPDATE asura_notifications SET seen=1 WHERE id=?1",[field(&v,"id",100)?])?;Ok(json!({"ok":true}))},
         "artifacts"=>rows(&s,"SELECT id,agent_id,run_id,title,sha256,size,created_at FROM asura_artifacts ORDER BY created_at DESC LIMIT 100",&[]),
-        "artifact"=>{let (text,hash)=artifact_content(&s,root,field(&v,"id",100)?)?;Ok(json!({"text":text,"sha256":hash}))},
+        "artifact"=>{let aid=field(&v,"id",100)?;let (text,hash)=artifact_content(&s,root,aid)?;
+            let meta:Option<(String,String)>=s.conn.query_row("SELECT format,sources_json FROM asura_artifact_metadata WHERE artifact_id=?1",[aid],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
+            let (format,sources)=meta.unwrap_or(("markdown".into(),"[]".into()));
+            Ok(json!({"text":text,"sha256":hash,"format":format,"sources":serde_json::from_str::<Value>(&sources)?}))},
         "test.request"=>request_test(&s,root,&v),
         "stage.create"=>{let agent=field(&v,"agent_id",100)?;ensure!(v["confirm"]==true,"Confirm staged copy");
             let run=field(&v,"run_id",100)?;
@@ -1196,6 +1267,181 @@ mod tests {
             .into()
     }
     #[tokio::test]
+    async fn shared_memory_requires_explicit_grants_and_audit_is_redacted() {
+        let (_tmp, root, rt) = setup();
+        call(&root, &rt, "enable", json!({"enabled":true,"confirm":true})).await;
+        let a = agent(&root, &rt, "A").await;
+        let b = agent(&root, &rt, "B").await;
+        let s = Store::open(&root).unwrap();
+        let fact = call(
+            &root,
+            &rt,
+            "shared-memory.add",
+            json!({"body":"Preferred language is English","source":"User","confirm":true}),
+        )
+        .await;
+        assert!(memories(&s, &a).unwrap().as_array().unwrap().is_empty());
+        call(
+            &root,
+            &rt,
+            "shared-memory.grant",
+            json!({"id":fact["id"],"agent_id":a,"confirm":true}),
+        )
+        .await;
+        assert_eq!(memories(&s, &a).unwrap()[0]["scope"], "shared");
+        assert!(memories(&s, &b).unwrap().as_array().unwrap().is_empty());
+        call(
+            &root,
+            &rt,
+            "shared-memory.revoke",
+            json!({"id":fact["id"],"agent_id":a,"confirm":true}),
+        )
+        .await;
+        assert!(memories(&s, &a).unwrap().as_array().unwrap().is_empty());
+        assert!(dispatch(
+            &root,
+            &rt,
+            "shared-memory.add",
+            json!({"body":"password=secret","source":"User","confirm":true})
+        )
+        .await
+        .is_err());
+        event(
+            &s,
+            None,
+            None,
+            "test",
+            json!({"reason":"private prompt","id":"not-a-safe-id"}),
+        )
+        .unwrap();
+        let audit = call(&root, &rt, "audit.export", json!({"after":0,"limit":500})).await;
+        assert_eq!(audit["redacted"], true);
+        assert!(!audit.to_string().contains("private prompt"));
+        assert!(!audit.to_string().contains("not-a-safe-id"));
+        assert!(dispatch(&root, &rt, "audit.export", json!({"limit":501}))
+            .await
+            .is_err());
+    }
+    #[tokio::test]
+    async fn structured_artifacts_and_skill_fixtures() {
+        let (_tmp, root, rt) = setup();
+        call(&root, &rt, "enable", json!({"enabled":true,"confirm":true})).await;
+        let a = agent(&root, &rt, "A").await;
+        let b = agent(&root, &rt, "B").await;
+        let job=call(&root,&rt,"submit",json!({"agent_id":a,"objective":"Report","format":"json","idempotency_key":"format-test"})).await;
+        assert!(dispatch(&root,&rt,"submit",json!({"agent_id":a,"objective":"Report","format":"csv","idempotency_key":"format-test"})).await.is_err());
+        let s = Store::open(&root).unwrap();
+        let run = job["run_id"].as_str().unwrap();
+        let art = artifact_with_format(
+            &s,
+            &root,
+            run,
+            &a,
+            r#"{"count":3}"#,
+            "json",
+            &["source".into()],
+        )
+        .unwrap();
+        let data = call(&root, &rt, "artifact", json!({"id":art["id"]})).await;
+        assert_eq!(data["format"], "json");
+        assert_eq!(data["sources"][0], "source");
+        assert!(dispatch(
+            &root,
+            &rt,
+            "submit",
+            json!({"agent_id":b,"objective":"Read","artifacts":[art["id"]]})
+        )
+        .await
+        .is_err());
+        call(
+            &root,
+            &rt,
+            "artifact.grant",
+            json!({"id":art["id"],"owner_id":a,"agent_id":b,"confirm":true}),
+        )
+        .await;
+        let shared_job = call(
+            &root,
+            &rt,
+            "submit",
+            json!({"agent_id":b,"objective":"Read","artifacts":[art["id"]],"format":"csv"}),
+        )
+        .await;
+        let shared_run = shared_job["run_id"].as_str().unwrap();
+        call(&root, &rt, "cancel", json!({"id":shared_run})).await;
+        let retry = call(&root, &rt, "retry", json!({"id":shared_run})).await;
+        assert_eq!(
+            controls::task_artifacts(&s, retry["run_id"].as_str().unwrap())
+                .unwrap()
+                .len(),
+            1
+        );
+        let format:String=s.conn.query_row("SELECT o.format FROM asura_task_outputs o JOIN asura_runs r ON r.task_id=o.task_id WHERE r.id=?1",[retry["run_id"].as_str().unwrap()],|r|r.get(0)).unwrap();
+        assert_eq!(format, "csv");
+        call(
+            &root,
+            &rt,
+            "artifact.revoke",
+            json!({"id":art["id"],"owner_id":a,"agent_id":b,"confirm":true}),
+        )
+        .await;
+        assert!(dispatch(
+            &root,
+            &rt,
+            "submit",
+            json!({"agent_id":b,"objective":"Read","artifacts":[art["id"]]})
+        )
+        .await
+        .is_err());
+
+        assert!(validate_report("=SUM(A1)", "csv").is_err());
+        assert!(validate_report("a,b\n1,2", "csv").is_ok());
+        assert!(validate_report("not json", "json").is_err());
+        assert!(validate_report("--- a\n+++ b\n@@ -1 +1 @@\n-a\n+b", "diff").is_ok());
+        assert!(validate_report("change", "diff").is_err());
+        let body=json!({"schema":"asuras.skill/v1","instructions":"Add numbers","required_tools":["math.calculate"],
+            "fixtures":[{"tool":"math.calculate","args":{"operation":"sum","values":[1,2]},"expected":3}]}).to_string();
+        let sk = call(
+            &root,
+            &rt,
+            "skill.create",
+            json!({"agent_id":a,"name":"Sum","body":body}),
+        )
+        .await;
+        call(&root, &rt, "skill.test", json!({"id":sk["id"]})).await;
+        call(
+            &root,
+            &rt,
+            "skill.approve",
+            json!({"id":sk["id"],"confirm":true}),
+        )
+        .await;
+        let copy = call(
+            &root,
+            &rt,
+            "skill.assign",
+            json!({"id":sk["id"],"agent_id":b,"confirm":true}),
+        )
+        .await;
+        assert_eq!(copy["status"], "draft");
+        let rollback = call(
+            &root,
+            &rt,
+            "skill.rollback",
+            json!({"id":sk["id"],"agent_id":a,"confirm":true}),
+        )
+        .await;
+        assert_eq!(rollback["revision"], 2);
+        assert!(dispatch(
+            &root,
+            &rt,
+            "skill.rollback",
+            json!({"id":sk["id"],"agent_id":b,"confirm":true})
+        )
+        .await
+        .is_err());
+    }
+    #[tokio::test]
     async fn profiles_memory_and_v1_are_isolated() {
         let (_tmp, root, rt) = setup();
         let s = Store::open(&root).unwrap();
@@ -1266,6 +1512,39 @@ mod tests {
             tool(&s, &root, &a, "fs.read_text", &args, &[rid.clone()]).unwrap()["text"],
             "observed source"
         );
+        assert_eq!(
+            tool(&s, &root, &a, "fs.checksum", &args, &[rid.clone()]).unwrap()["sha256"],
+            digest(b"observed source")
+        );
+        assert_eq!(
+            tool(&s, &root, &a, "fs.stat", &args, &[rid.clone()]).unwrap()["size"],
+            15
+        );
+        {
+            use std::io::Write;
+            let mut zip = zip::ZipWriter::new(fs::File::create(dir.join("notes.docx")).unwrap());
+            zip.start_file(
+                "word/document.xml",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+            zip.write_all(br#"<w:document xmlns:w="urn:word"><w:p><w:t>Library &amp; books</w:t></w:p></w:document>"#).unwrap();
+            zip.finish().unwrap();
+            let doc = tool(
+                &s,
+                &root,
+                &a,
+                "fs.read_text",
+                &json!({"resource_id":rid,"relative":"notes.docx"}),
+                &[rid.clone()],
+            )
+            .unwrap();
+            assert!(doc["text"].as_str().unwrap().contains("Library & books"));
+            assert_eq!(
+                doc["sha256"],
+                digest(&fs::read(dir.join("notes.docx")).unwrap())
+            );
+        }
         assert!(tool(&s, &root, &b, "fs.read_text", &args, &[rid.clone()]).is_err());
         assert!(tool(&s, &root, &a, "fs.read_text", &args, &[]).is_err());
         for rel in [
@@ -1320,7 +1599,8 @@ mod tests {
         let s = Store::open(&root).unwrap();
         let job = submit(&s, &json!({"agent_id":a,"objective":"Write report"}), None).unwrap();
         let run = job["run_id"].as_str().unwrap();
-        let art = artifact(&s, &root, run, &a, "# Report\nEvidence").unwrap();
+        let art = artifact_with_format(&s, &root, run, &a, "# Report\nEvidence", "markdown", &[])
+            .unwrap();
         let target = tmp.path().join("report.md");
         let approval = request_export(
             &s,
@@ -1696,7 +1976,7 @@ mod migration_and_policy_tests {
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 3);
+        assert_eq!(version, 4);
         let backups: Vec<_> = fs::read_dir(root.path.join("backups")).unwrap().collect();
         assert_eq!(backups.len(), 1);
         let backup = rusqlite::Connection::open(backups[0].as_ref().unwrap().path()).unwrap();
@@ -1730,9 +2010,9 @@ mod migration_and_policy_tests {
             json!({"steps":[{"key":"one","tool":"shell","args":{},"depends_on":[]}]}),
         )
         .unwrap();
-        assert!(validate_plan(&s, &root, "agent", &plan, &[], &[], &[], &[]).is_err());
+        assert!(validate_plan(&s, &root, "agent", &plan, &[], &[], &[], &[], &[]).is_err());
         let cyclic:Plan=serde_json::from_value(json!({"steps":[{"key":"one","tool":"math.calculate","args":{"operation":"sum","values":[1,2]},"depends_on":["one"]}]})).unwrap();
-        assert!(validate_plan(&s, &root, "agent", &cyclic, &[], &[], &[], &[]).is_err());
+        assert!(validate_plan(&s, &root, "agent", &cyclic, &[], &[], &[], &[], &[]).is_err());
         assert_eq!(
             calculate(&json!({"operation":"mean","values":[2,4]})).unwrap()["value"],
             3.0

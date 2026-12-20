@@ -19,21 +19,35 @@ The CLI uses the same local services. Replace the example IDs and path with your
 ./Vijaya asuras enable
 ./Vijaya asuras create --name Vichara --brief 'Review local sources and cite observations.'
 ./Vijaya asuras grant AGENT_ID /absolute/path/to/folder
-./Vijaya asuras run AGENT_ID --goal 'Summarize the approved folder with sources' --resource GRANT_ID --wait
+./Vijaya asuras run AGENT_ID --goal 'Summarize the approved folder with sources' --resource GRANT_ID --format markdown --wait
 ./Vijaya asuras runs
 ./Vijaya asuras inspect RUN_ID
 ./Vijaya asuras approvals
 ./Vijaya asuras doctor
 ```
 
-For additional operations use `asuras call OPERATION --data '{"key":"value"}'`. Examples include `knowledge.grant`, `skill.create`, `skill.test`, `skill.approve`, `routine.create`, `routine.enable`, `background`, `tools.list` and `artifact.export.request`. Inspect the operation implementation in [asuras.rs](../../crates/core/src/asuras.rs) and [effects.rs](../../crates/core/src/asuras/effects.rs) for current payloads. CLI `--help` lists commands.
+For additional operations use `asuras call OPERATION --data '{"key":"value"}'`. Examples include `knowledge.grant`, `skill.create`, `skill.test`, `skill.approve`, `routine.create`, `routine.enable`, `background`, `tools.list` and `export.request`. Inspect the operation implementation in [asuras.rs](../../crates/core/src/asuras.rs) and [effects.rs](../../crates/core/src/asuras/effects.rs) for current payloads. CLI `--help` lists commands.
+
+## Reports, memory and procedures
+
+Task reports support `markdown`, `json`, `csv` and `diff`. Select a format in Desk or use `--format` in the CLI. Structured reports are validated before storage, and artifact previews include the checksum and observed sources. CSV reports reject formula-like cells. Export requires a separate approval.
+
+Private memory remains scoped to its owner. Shared facts require a separate grant for each agent. Both support optional expiry. The Memory view can export or reset private memory. For the CLI and API, use the following operations with a JSON payload.
+
+- `shared-memory.add` accepts `body`, `source`, optional RFC 3339 `expires_at` and `confirm`. Use `shared-memory.grant` or `shared-memory.revoke` with `id`, `agent_id` and `confirm`.
+- `memory.export` and `memory.reset` accept `agent_id`. Reset also requires `confirm` and removes private records only. `memory.list` accepts an optional `query`.
+- `skill.assign` and `skill.rollback` copy an approved revision into a new draft. Supply `id`, destination `agent_id` and `confirm`, then test and approve the draft. Structured skill manifests may include up to 20 deterministic `math.calculate` fixtures with `tool`, `args` and numeric `expected` fields. Plain-text procedures receive schema validation only.
+- `artifact.grant` and `artifact.revoke` accept `id`, `owner_id`, destination `agent_id` and `confirm`. Supply granted artifact IDs in the task's `artifacts` array to use them as inputs. Revocation is checked again at read time.
+- `audit.export` returns a redacted page with `entries` and a `next` cursor. Pass the cursor as `after` for the next page. The desktop Audit view can save individual pages.
+
+Use Settings → Prepare for removal to stop local work and close the desktop after a database integrity check. Close other Vijaya processes first. Remove the device through the operating system after Vijaya closes.
 
 ## Behavior and boundaries
 
 - Asuras is off by default. Background processing and online research are independently opt-in. The desktop runs the background scheduler while open. The CLI can explicitly execute a queued run.
 - Local inference uses a shared generation lease. Agents do not share chat history or private memory. A capability probe can block a model from task execution while ordinary chat remains available.
 - The planner produces bounded JSON, validated before dispatch. Filesystem access is constrained to granted roots. Linux requires openat2 support. Windows uses handle-relative access. Unsupported hosts disable these tools.
-- Reports are stored locally with checksums and source references. Staged edits leave original files unchanged until an exact, one-use approval is granted. Export and apply recheck their bindings before writing.
+- Reports are stored locally with checksums and source references. Scoped text and DOCX reading, file metadata and checksums are available. Staged edits leave original files unchanged until an exact, one-use approval is granted. Export and apply recheck their bindings before writing.
 - The optional Python test helper requires Linux bubblewrap, working user namespaces and Python 3. It runs a disposable copy without network or host write access. Windows command execution is unavailable.
 - Online research fetches only exact approved public HTTPS URLs, without redirects or proxies. It sends the URL to that site. Strict offline is the default. No remote model inference is provided.
 - Memory suggestions require review. Skills are untrusted text and cannot expand permissions. Routine triggers are deduplicated and run only while the authorized application and drive are available.

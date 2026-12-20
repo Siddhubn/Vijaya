@@ -11,9 +11,12 @@ use std::{fs, path::Path, process::Command};
 
 /// Extract paragraph text from the main Word document without running Office or macros.
 fn docx_text(path: &Path) -> Result<String> {
+    docx_text_reader(fs::File::open(path)?)
+}
+pub(crate) fn docx_text_reader<R: std::io::Read + std::io::Seek>(input: R) -> Result<String> {
     use quick_xml::{events::Event, Reader};
     use std::io::Read;
-    let mut archive = zip::ZipArchive::new(fs::File::open(path)?)?;
+    let mut archive = zip::ZipArchive::new(input)?;
     let mut part = archive
         .by_name("word/document.xml")
         .context("Missing DOCX document")?;

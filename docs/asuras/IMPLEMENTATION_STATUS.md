@@ -7,23 +7,23 @@ Status as of 20 December 2026. This is an alpha implementation. **The P0 release
 | ID | State | Evidence and remaining work |
 |---|---|---|
 | AS-01 | Partial | Agent CRUD, revisions, duplicate, archive, primary, deletion preview, editable desktop templates. Original avatar assets and complete lifecycle acceptance remain. |
-| AS-02 | Partial | Shared local generation lease, host/model checks and capability probe. Full dynamic memory budgeting, tool-schema adapter and per-step resource measurements remain. |
+| AS-02 | Partial | Shared local generation lease, host/model checks and capability probe. Conservative context budgeting, typed planning schemas and inference elapsed-time events added. Peak resource sampling and full backend evaluation remain. |
 | AS-03 | Partial | Persistent agent chat, replies, text/image input, search, regeneration and task revision. Full typed mentions, chat export and clarification flow remain. |
 | AS-04 | Partial | Bounded structured plans, validation, one repair, checkpoints, pause/cancel/retry, reports and provenance. Adaptive replanning and full objective verification remain. |
-| AS-05 | Partial | Scoped list/read/search, CSV, staged edits, local knowledge, calculation and optional isolated Python tests. Git status/diff/log and broader document parsing through workspace tools remain. Real sandbox execution is unverified. |
+| AS-05 | Partial | Scoped list/read/search, CSV, staged edits, local knowledge, calculation and optional isolated Python tests. Scoped DOCX, file stat and checksum added. Git status/diff/log and direct PDF extraction remain. Real sandbox execution is unverified. |
 | AS-06 | Partial | Built-in tool descriptions, scoped JSON planning schemas and policy dispatch, opt-in exact-URL HTTPS retrieval. Extensible registry and MCP/connectors remain. |
-| AS-07 | Partial | Per-agent approved memory, suggestions, correction and forgetting; document grants. Shared profile facts, full export/reset/expiry controls remain. |
-| AS-08 | Partial | Bounded sequential delegated tasks with permission intersection and linked results. Shared artifact handoff and full graph acceptance remain. |
-| AS-09 | Partial | Text skill drafts, from-run creation, validation, approval, import/export and revisions. Full fixture execution, assignment and rollback coverage remain. |
+| AS-07 | Partial | Per-agent approved memory, suggestions, correction and forgetting; document grants. Explicit shared fact grants, expiry, search, export and private reset added. Full acceptance remains. |
+| AS-08 | Partial | Bounded sequential delegated tasks with permission intersection and linked results. Explicit artifact grants and task inputs added. Delegated artifact handoff and full graph acceptance remain. |
+| AS-09 | Partial | Text skill drafts, from-run creation, validation, approval, import/export and revisions. Assignment, rollback and optional deterministic calculation fixtures added. Broader fixture execution remains. |
 | AS-10 | Partial | Manual, interval, once, cron and file routines, revision-checked editing and deletion, opt-in desktop background, deduplication and missed events. Full limits and proactive suggestion acceptance remain. |
 | AS-11 | Partial | Bound one-use approvals, staged file changes, export and optional isolated test, stop-all and effect reconciliation. Full safe eject and host isolation acceptance remain. |
-| AS-12 | Partial | Local Markdown artifacts, hashes, preview and approved export. Rich formats and Pages are P1. |
+| AS-12 | Partial | Markdown, JSON, CSV and diff reports with validation, hashes, provenance, preview and approved export. Office exporters and Pages are optional or P1. |
 | AS-13 | Partial | Text and local vision chat inputs, labeled desktop controls. Full accessibility audit and local speech are outstanding. |
 | AS-14 | Partial | Opt-in desktop scheduler and local inbox. No always-on service or external channels. |
 | AS-15 | Planned | P1 vault and sign-in are not implemented. |
-| AS-16 | Partial | Additive migration, backup, local storage and locks. Physical Windows/Linux, USB/SD, GPU and safe-removal validation remain. |
+| AS-16 | Partial | Additive migration, backup, local storage and locks. Desktop removal preparation added. Physical Windows/Linux, USB/SD, GPU and safe-removal validation remain. |
 | AS-17 | Partial | Editable bundled starter roles. Signed template packages and teams remain P1/P2. |
-| AS-18 | Partial | Local events, doctor, run inspection and recovery controls. Complete audit export and diagnostics acceptance remain. |
+| AS-18 | Partial | Local events, doctor, run inspection and recovery controls. Paginated redacted audit export added. Full diagnostics acceptance remains. |
 
 ## Acceptance evidence
 
@@ -42,6 +42,8 @@ Status as of 20 December 2026. This is an alpha implementation. **The P0 release
 | T31–T36 | Routine, recovery and security unit coverage is partial. Full benchmark, audit and platform acceptance remain. |
 
 Linux validation on 20 December 2026 passed 34 Rust tests, the optimized workspace build, the desktop frontend build, Tauri Rust check and Linux desktop binary build. An authenticated loopback SSE replay test passed and unauthenticated access returned 401. Clippy completed with warnings. Public Qwen2.5 0.5B Q4_K_M and 1.5B Q4_K_M models passed the structured-output probe. General planning attempts were blocked by invalid plans or host-bound grants. After adding a validated read-only path for explicit named-file requests, the 1.5B model completed a synthetic report task with the correct date and budget, observed source and verified artifact checksum. The full 30-case evaluation remains necessary. The sandbox on this test host did not permit bubblewrap namespaces, so isolated command execution was not verified.
+
+Additional Linux validation on 20 December 2026 passed 37 Rust tests, the desktop frontend build and the Tauri Rust check. New tests cover shared-memory isolation, redaction, structured reports, artifact grants and retry, skill fixtures, scoped DOCX and checksums, and context budgeting. These checks do not establish physical safe-removal behavior or real-model benchmark quality.
 
 Run `cargo test --workspace --locked`, `npm run build` in `apps/desktop`, and `cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml --locked`. Unit tests use a deterministic fake model where appropriate. They cannot establish real-model quality or hardware certification.
 

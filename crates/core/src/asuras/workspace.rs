@@ -205,17 +205,48 @@ pub(super) fn tool(
     let rel = field(args, "relative", 1024)?;
     let (dir, identity) = resource(s, root, agent, rid)?;
     match name {
+        "fs.stat" | "fs.checksum" => {
+            use std::io::Read;
+            let mut file = open_scoped(&dir, rel, false, &identity)?;
+            let meta = file.metadata()?;
+            ensure!(meta.is_file(), "Not a regular file");
+            let mut result = json!({"resource_id":rid,"relative":rel,"size":meta.len()});
+            if name == "fs.checksum" {
+                const LIMIT: u64 = 50 * 1024 * 1024;
+                ensure!(meta.len() <= LIMIT, "File exceeds checksum limit");
+                let mut hash = Sha256::new();
+                let mut buffer = [0u8; 65536];
+                let mut total = 0u64;
+                loop {
+                    let n = file.read(&mut buffer)?;
+                    if n == 0 {
+                        break;
+                    }
+                    total += n as u64;
+                    ensure!(total <= LIMIT, "File exceeds checksum limit");
+                    hash.update(&buffer[..n]);
+                }
+                result["sha256"] = json!(format!("{:x}", hash.finalize()));
+            }
+            Ok(result)
+        }
         "fs.read_text" => {
             use std::io::Read;
             let f = open_scoped(&dir, rel, false, &identity)?;
             ensure!(f.metadata()?.is_file(), "Not a regular file");
+            let is_docx = rel.to_ascii_lowercase().ends_with(".docx");
+            let limit = if is_docx { 8 * 1024 * 1024 } else { MAX_TEXT };
             let mut bytes = Vec::new();
-            f.take((MAX_TEXT + 1) as u64).read_to_end(&mut bytes)?;
-            ensure!(bytes.len() <= MAX_TEXT, "File exceeds read limit");
-            let text = String::from_utf8(bytes).context("File is not UTF-8 text")?;
-            Ok(
-                json!({"resource_id":rid,"relative":rel,"sha256":digest(text.as_bytes()),"text":text}),
-            )
+            f.take((limit + 1) as u64).read_to_end(&mut bytes)?;
+            ensure!(bytes.len() <= limit, "File exceeds read limit");
+            let hash = digest(&bytes);
+            let text = if is_docx {
+                crate::rag::docx_text_reader(std::io::Cursor::new(bytes))?
+            } else {
+                String::from_utf8(bytes).context("File is not UTF-8 text")?
+            };
+            ensure!(text.len() <= MAX_TEXT, "Extracted text exceeds read limit");
+            Ok(json!({"resource_id":rid,"relative":rel,"sha256":hash,"text":text}))
         }
         "fs.list" => {
             let f = open_scoped(&dir, rel, true, &identity)?;
