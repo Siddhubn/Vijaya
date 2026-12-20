@@ -35,6 +35,7 @@ export default function Asuras({models}:{models:{id:string;name:string}[]}){
  const [criteria,setCriteria]=useState(''),[modelInfo,setModelInfo]=useState<Row|null>(null);
  const [format,setFormat]=useState('markdown'),[shared,setShared]=useState<Row[]>([]),[audit,setAudit]=useState<Row|null>(null);
  const [mode,setMode]=useState('live'),[urls,setUrls]=useState(''),[skillId,setSkillId]=useState(''),[delegates,setDelegates]=useState<string[]>([]),[skills,setSkills]=useState<Row[]>([]);
+ const [starterSkills,setStarterSkills]=useState<Row[]>([]);
  const [chatRoutines,setChatRoutines]=useState<Row[]>([]);
  const [chatDocs,setChatDocs]=useState<Row[]>([]),[mentions,setMentions]=useState<string[]>([]);
  const [documents,setDocuments]=useState<Row[]>([]),[docIds,setDocIds]=useState<string[]>([]),[draft,setDraft]=useState('');
@@ -189,7 +190,9 @@ export default function Asuras({models}:{models:{id:string;name:string}[]}){
     {t.status==='approved'&&<button onClick={()=>{if(confirm('Revoke this tool revision?'))void guard(async()=>{await api('custom-tool.revoke',{agent_id:selected,id:t.id,confirm:true});await loadAgent(selected)})}}>Revoke</button>}
    </div>)}
   </section>}
-  {tab==='Skills'&&selected&&<section><h3>Procedures</h3><label>Name<input value={itemName} onChange={e=>setItemName(e.target.value)}/></label><label>Procedure<textarea value={body} onChange={e=>setBody(e.target.value)}/></label>
+  {tab==='Skills'&&selected&&<section><h3>Procedures</h3>
+   <button onClick={()=>void guard(async()=>setStarterSkills(await api('skill.templates')))}>Browse starter skills</button>
+   {starterSkills.length>0&&<label>Starter skill<select defaultValue="" onChange={e=>{const t=starterSkills.find(x=>x.id===e.target.value);if(t){setItemName(t.name);setBody(JSON.stringify(t.manifest,null,2));setNotice('Starter copied to the draft form for review.')}}}><option value="">Select a template</option>{starterSkills.map(t=><option key={t.id} value={t.id}>{t.name} · {t.license}</option>)}</select></label>}<label>Name<input value={itemName} onChange={e=>setItemName(e.target.value)}/></label><label>Procedure<textarea value={body} onChange={e=>setBody(e.target.value)}/></label>
    <button disabled={!itemName||!body} onClick={()=>void guard(async()=>{await mutate('skill.create',{agent_id:selected,name:itemName,body});setBody('');setItemName('')})}>Create draft</button>
    {items.map(s=><div className="item" key={s.id}><div><strong>{s.name} v{s.revision}</strong><small>{s.status}</small><p>{s.body}</p></div><button onClick={()=>void guard(async()=>setDetail(await api('skill.preview',{id:s.id})))}>Review version</button>{s.status==='draft'&&<button onClick={()=>void guard(()=>mutate('skill.test',{id:s.id}))}>Validate text</button>}{s.status==='approved'&&<button onClick={()=>{if(confirm('Create a new draft from this revision?'))void guard(()=>mutate('skill.rollback',{id:s.id,agent_id:selected,confirm:true}))}}>Copy revision</button>}{s.status==='approved'&&<button onClick={()=>{const target=prompt('Destination agent ID: '+agents.filter(a=>a.id!==selected&&a.status==='active').map(a=>a.name+' '+a.id).join(', '));if(target)void guard(()=>mutate('skill.assign',{id:s.id,agent_id:target,confirm:true}))}}>Assign to agent</button>}{s.status==='tested'&&<button onClick={()=>{if(confirm('Approve this procedure?'))void guard(()=>mutate('skill.approve',{id:s.id,confirm:true}))}}>Approve</button>}</div>)}
    {detail&&<><h4>Version review</h4><pre>{detail.diff}</pre><pre>{JSON.stringify(detail.manifest,null,2)}</pre></>}

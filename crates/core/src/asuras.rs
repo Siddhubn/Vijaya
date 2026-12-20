@@ -35,6 +35,7 @@ mod portable_workspace;
 mod sandbox;
 mod schedule;
 mod skill_review;
+mod starter_skills;
 mod suggestions;
 mod tools;
 mod web;
@@ -1104,6 +1105,7 @@ pub async fn dispatch(root: &PortableRoot, rt: &Runtime, op: &str, v: Value) -> 
         "memory.forget"=>{ensure!(v["confirm"]==true,"Confirmation required");let mid=field(&v,"id",100)?;
             s.conn.execute("UPDATE asura_memory SET supersedes=NULL WHERE supersedes=?1",[mid])?;
             ensure!(s.conn.execute("DELETE FROM asura_memory WHERE id=?1",[mid])?==1,"Memory not found");event(&s,None,None,"memory.forgotten",json!({"id":mid}))?;Ok(json!({"forgotten":mid}))},
+        "skill.templates"=>Ok(starter_skills::list()),
         "skill.preview"=>skill_review::preview(&s,&v),
         "skill.create"=>skill(&s,&v),
         "skill.from-run"=>skill_from_run(&s,&v),
