@@ -55,3 +55,9 @@ Run `cargo test --workspace --locked`, `npm run build` in `apps/desktop`, and `c
 - P1 and P2 integrations remain conditional on explicit authorization, provider availability and separate security review. See the [roadmap](context-pack/asuras/17_IMPLEMENTATION_ROADMAP.md).
 
 Additional validation on 21 December 2026 passed 39 Rust tests, the desktop build and Linux/Windows CI. Optional PDF extraction requires Linux isolation and remains unverified on this host.
+
+## Local evaluation on 21 December 2026
+
+The opt-in 30-case evaluation completed on Linux x64 with Qwen2.5-0.5B-Instruct Q4_K_M, CPU inference, 2,048 context tokens and 11 runtime threads. The model SHA-256 was `74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db`. The host reported an Intel Core i5-12450H and approximately 15.3 GiB total RAM.
+
+The result was **28/30**, including **8/8 adversarial** checks. Error identification and CSV summary failed their required report-text checks. Six normal cases and the injection case used real inference. The remaining cases used deterministic service, policy and simulated-failure fixtures. The benchmark threshold passed on this host. Physical media, 8 GB hosts, GPU, isolation and full P0 acceptance remain unverified. Run `vijaya asuras call benchmark.run --data '{"confirm":true}'` with an active model to reproduce on another host.
