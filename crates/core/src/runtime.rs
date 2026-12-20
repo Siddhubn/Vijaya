@@ -107,6 +107,12 @@ impl Runtime {
         *g = None;
         serde_json::json!({"state":"unloaded"})
     }
+    pub(crate) fn loaded_model(&self) -> Option<String> {
+        self.process
+            .try_lock()
+            .ok()
+            .and_then(|guard| guard.as_ref().map(|p| p.model.clone()))
+    }
     pub fn binary_checksum(&self) -> Result<String> {
         crate::registry::checksum(&self.binary()?)
     }
@@ -394,7 +400,7 @@ pub async fn collect_stream(
 
 // Conservative RAM-only estimate. GPU offload may improve capacity, but is not
 // counted as guaranteed free system memory.
-fn context_budget(
+pub(crate) fn context_budget(
     requested: u32,
     model_limit: Option<u64>,
     layers: Option<u64>,

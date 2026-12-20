@@ -1,26 +1,10 @@
 use super::*;
 
-pub(super) fn model_for(root: &PortableRoot, p: &Profile) -> Result<String> {
-    let model = if p.model_mode == "pinned" {
-        p.variant_id.clone()
-    } else {
-        registry::active(root)?
-    }
-    .context("Install and activate a local model first")?;
-    let s = Store::open(root)?;
-    let m = registry::get(&s, &model)?;
-    let h = hardware::scan(root);
-    let rec = registry::recommend(&[m], &h).remove(0);
-    ensure!(
-        rec.compatible,
-        "Model is not compatible with current host: {}",
-        rec.reason
-    );
-    ensure!(
-        h.memory.available_bytes >= 1536 * 1024 * 1024,
-        "Insufficient free RAM for an Asura run"
-    );
-    Ok(model)
+pub(super) fn model_for(root: &PortableRoot, p: &Profile, rt: &Runtime) -> Result<String> {
+    Ok(broker::resolve(root, p, rt)?["model"]
+        .as_str()
+        .context("No eligible model")?
+        .to_owned())
 }
 pub(super) async fn generate(rt: &Runtime, model: &str, messages: Value) -> Result<String> {
     generate_format(rt, model, messages, None).await
@@ -510,12 +494,15 @@ impl ModelProvider for Runtime {
     fn probe_key(&self, root: &PortableRoot, model: &str) -> Result<Option<String>> {
         let s = Store::open(root)?;
         let m = registry::get(&s, model)?;
-        let key = json!({"model_sha256":m.sha256,"runtime_sha256":self.binary_checksum()?,"host":host(root),
-          "backend":std::env::var("VIJAYA_BACKEND").unwrap_or_else(|_|"auto".into()),"probe":2});
-        Ok(Some(digest(&serde_json::to_vec(&key)?)))
+        Ok(Some(broker::probe_key(
+            &m.sha256,
+            &self.binary_checksum()?,
+            &host(root),
+            &std::env::var("VIJAYA_BACKEND").unwrap_or_else(|_| "auto".into()),
+        )?))
     }
     fn resolve(&self, root: &PortableRoot, profile: &Profile) -> Result<String> {
-        model_for(root, profile)
+        model_for(root, profile, self)
     }
     fn generate<'a>(
         &'a self,
@@ -757,6 +744,7 @@ pub(super) async fn execute_with(
         {
             let s=Store::open(root)?;
             s.conn.execute("UPDATE asura_runs SET model=?1 WHERE id=?2",params![model,run])?;
+            event(&s,Some(run),Some(&agent),"model.resolved",json!({"model":model,"mode":p.model_mode}))?;
             transition(&s,run,"preparing","planning",None)?;
         }
         check_model(root,rt,run,&model).await?;
@@ -1095,7 +1083,7 @@ pub(super) async fn chat(root: &PortableRoot, rt: &Runtime, v: &Value) -> Result
     let (model, cid, messages, _thread_lock) = {
         let s = Store::open(root)?;
         let (_, p) = profile(&s, agent)?;
-        let model = model_for(root, &p)?;
+        let model = model_for(root, &p, rt)?;
         let cid = if let Some(cid) = v["conversation_id"].as_str() {
             let _:String=s.conn.query_row("SELECT conversation_id FROM asura_threads WHERE conversation_id=?1 AND agent_id=?2",params![cid,agent],|r|r.get(0)).context("Thread not found")?;
             cid.to_owned()

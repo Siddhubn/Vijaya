@@ -16,6 +16,7 @@ use std::{
     time::Duration,
 };
 
+mod broker;
 mod controls;
 mod custom_tools;
 mod diagnostics;
@@ -143,7 +144,7 @@ fn validate_profile(s: &Store, p: &Profile) -> Result<()> {
         "Invalid profile"
     );
     ensure!(
-        ["inherit", "pinned"].contains(&p.model_mode.as_str()),
+        ["inherit", "pinned", "auto"].contains(&p.model_mode.as_str()),
         "Invalid model mode"
     );
     if p.model_mode == "pinned" {
@@ -1165,6 +1166,7 @@ pub async fn dispatch(root: &PortableRoot, rt: &Runtime, op: &str, v: Value) -> 
             s.conn.execute("UPDATE asura_runs SET status='cancelled',updated_at=?1 WHERE status IN ('queued','preparing','planning','running','paused','planned','awaiting_clarification')",[now()])?;
             Ok(json!({"stopped":true,"background":false}))
         },
+        "model.resolve"=>{let agent=field(&v,"agent_id",100)?;let (_,p)=profile(&s,agent)?;broker::resolve(root,&p,rt)},
         "model.reset-probe"=>{ensure!(v["confirm"]==true,"Confirm re-evaluation");s.conn.execute("DELETE FROM asura_model_evaluations",[])?;Ok(json!({"reset":true}))},
         "model.evaluations"=>rows(&s,"SELECT model,host,passed,checked_at FROM asura_model_evaluations ORDER BY checked_at DESC LIMIT 100",&[]),
         "diagnostics.prune.preview"|"diagnostics.prune"=>diagnostics::prune(&s,&v,op=="diagnostics.prune"),
