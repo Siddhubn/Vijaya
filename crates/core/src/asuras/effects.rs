@@ -96,6 +96,10 @@ pub(super) fn artifact_with_format(
         "INSERT INTO asura_artifact_metadata VALUES (?1,?2,?3)",
         params![aid, format, serde_json::to_string(sources)?],
     )?;
+    s.conn.execute(
+        "INSERT INTO asura_artifact_revisions VALUES (?1,?1,NULL,1)",
+        [&aid],
+    )?;
     event(
         s,
         Some(run),
