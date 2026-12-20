@@ -6,7 +6,7 @@ Status as of 21 December 2026. This is an alpha implementation. **The P0 release
 
 | ID | State | Evidence and remaining work |
 |---|---|---|
-| AS-01 | Partial | Agent CRUD, revisions, duplicate, archive, primary, deletion preview, editable desktop templates. Original avatar assets and complete lifecycle acceptance remain. |
+| AS-01 | Partial | Agent CRUD, revisions, duplicate, archive, primary, deletion preview, editable desktop templates. Original vector avatars and colors added. Complete lifecycle acceptance remains. |
 | AS-02 | Partial | Shared local generation lease, host/model checks and capability probe. Conservative context budgeting, typed planning schemas and inference elapsed-time events added. Sampled process working set added for Linux and Windows. Opt-in automatic selection uses host/runtime-bound schema probes, capacity and integrity checks, and prefers eligible loaded models. GPU and full backend evaluation remain. |
 | AS-03 | Partial | Persistent agent chat, replies, text/image input, search, regeneration and task revision. Conversation export added. Scoped document/artifact references and clarification requests with user answers added. Broader chat acceptance remains. |
 | AS-04 | Partial | Bounded structured plans, validation, one repair, checkpoints, pause/cancel/retry, reports and provenance. Explicit report text, tool and source checksum acceptance criteria added. One bounded recovery of failed local read-only plans added, including mid-run failures. Effectful plans stop on failure. Broader objective verification remains. |
