@@ -6,7 +6,7 @@ use axum::{
     response::IntoResponse,
 };
 use bytes::Bytes;
-use http_body_util::Full;
+use http_body_util::{BodyExt, Full};
 use hyper_util::{
     client::legacy::{connect::HttpConnector, Client},
     rt::TokioExecutor,
@@ -34,11 +34,13 @@ struct Process {
     port: u16,
     token: String,
     config: RuntimeConfig,
+    _ownership: Option<std::fs::File>,
 }
 pub struct Runtime {
     pub root: PortableRoot,
     embedding: bool,
     process: Mutex<Option<Process>>,
+    generation: std::sync::Arc<Mutex<()>>,
     client: Client<HttpConnector, Full<Bytes>>,
 }
 impl Runtime {
@@ -47,6 +49,7 @@ impl Runtime {
             root,
             embedding: false,
             process: Mutex::new(None),
+            generation: std::sync::Arc::new(Mutex::new(())),
             client: Client::builder(TokioExecutor::new()).build_http(),
         }
     }
@@ -104,7 +107,15 @@ impl Runtime {
         *g = None;
         serde_json::json!({"state":"unloaded"})
     }
-    pub async fn ensure(&self, model_id: &str) -> Result<(u16, String)> {
+    pub fn binary_checksum(&self) -> Result<String> {
+        crate::registry::checksum(&self.binary()?)
+    }
+    pub async fn warm(&self, model_id: &str) -> Result<()> {
+        let _lease = self.generation.lock().await;
+        self.ensure(model_id).await?;
+        Ok(())
+    }
+    async fn ensure(&self, model_id: &str) -> Result<(u16, String)> {
         let mut g = self.process.lock().await;
         if let Some(p) = g.as_mut() {
             if p.model == model_id && p.child.try_wait()?.is_none() {
@@ -119,21 +130,13 @@ impl Runtime {
         let rec = registry::recommend(&[m.clone()], &h).remove(0);
         anyhow::ensure!(rec.compatible, "{}", rec.reason);
         let cfg = Config::load(&self.root.path)?;
-        let context = cfg
-            .inference
-            .default_context_tokens
-            .min(
-                m.metadata
-                    .context_tokens
-                    .unwrap_or(8192)
-                    .min(u32::MAX as u64) as u32,
-            )
-            .min(if h.memory.available_bytes < 12 * 1024 * 1024 * 1024 {
-                2048
-            } else {
-                8192
-            })
-            .max(128);
+        let context = context_budget(
+            cfg.inference.default_context_tokens,
+            m.metadata.context_tokens,
+            m.metadata.block_count,
+            rec.estimated_bytes,
+            h.memory.available_bytes,
+        )?;
         let requested = std::env::var("VIJAYA_BACKEND").unwrap_or_else(|_| "auto".into());
         anyhow::ensure!(
             ["auto", "cpu", "cuda", "vulkan"].contains(&requested.as_str()),
@@ -209,6 +212,20 @@ impl Runtime {
         if let Some(mut old) = g.take() {
             let _ = old.child.kill().await;
         }
+        // A loaded generation model is owned by one Vijaya process per drive.
+        // Embeddings have a separate, short-lived V1 runtime.
+        let ownership = if self.embedding {
+            None
+        } else {
+            let file = std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .open(self.root.path.join("state/inference.lock"))?;
+            file.try_lock().map_err(|_| anyhow::anyhow!("Another Vijaya process owns the local model. Stop its runtime or close it, then retry."))?;
+            Some(file)
+        };
         loop {
             let listener = TcpListener::bind("127.0.0.1:0").await?;
             let port = listener.local_addr()?.port();
@@ -279,6 +296,7 @@ impl Runtime {
                             port,
                             token: token.clone(),
                             config,
+                            _ownership: ownership,
                         });
                         return Ok((port, token));
                     }
@@ -301,6 +319,7 @@ impl Runtime {
         path: &str,
         mut payload: serde_json::Value,
     ) -> Result<Response<Body>> {
+        let lease = self.generation.clone().lock_owned().await;
         let (port, token) = self.ensure(model).await?;
         // llama-server uses its loaded model regardless of the public registry identifier.
         payload
@@ -324,7 +343,13 @@ impl Runtime {
         if let Some(ct) = content_type {
             out = out.header("content-type", ct);
         }
-        Ok(out.body(Body::new(r.into_body()))?)
+        use futures_util::StreamExt;
+        let stream = r.into_body().into_data_stream();
+        let guarded =
+            futures_util::stream::unfold((stream, lease), |(mut stream, lease)| async move {
+                stream.next().await.map(|item| (item, (stream, lease)))
+            });
+        Ok(out.body(Body::from_stream(guarded))?)
     }
 }
 pub fn error_response(e: anyhow::Error) -> axum::response::Response {
@@ -365,4 +390,47 @@ pub async fn collect_stream(
         }
     }
     Ok(output)
+}
+
+// Conservative RAM-only estimate. GPU offload may improve capacity, but is not
+// counted as guaranteed free system memory.
+fn context_budget(
+    requested: u32,
+    model_limit: Option<u64>,
+    layers: Option<u64>,
+    resident: u64,
+    available: u64,
+) -> Result<u32> {
+    const GIB: u64 = 1024 * 1024 * 1024;
+    let reserve = (2 * GIB).min(available / 3);
+    let kv_budget = available.saturating_sub(reserve).saturating_sub(resident);
+    let per_token = layers.unwrap_or(48).clamp(1, 256).saturating_mul(16 * 1024);
+    let capacity = (kv_budget / per_token).min(u32::MAX as u64) as u32;
+    anyhow::ensure!(
+        capacity >= 128,
+        "Insufficient memory for a local model context"
+    );
+    Ok(requested
+        .min(model_limit.unwrap_or(8192).min(u32::MAX as u64) as u32)
+        .min(if available < 12 * GIB { 2048 } else { 8192 })
+        .min(capacity)
+        .max(128))
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+    #[test]
+    fn context_respects_memory_and_model_limits() {
+        let gib = 1024 * 1024 * 1024;
+        assert!(context_budget(8192, None, Some(32), 4 * gib, 4 * gib).is_err());
+        assert_eq!(
+            context_budget(8192, Some(512), Some(32), 2 * gib, 8 * gib).unwrap(),
+            512
+        );
+        assert_eq!(
+            context_budget(8192, None, Some(32), 2 * gib, 8 * gib).unwrap(),
+            2048
+        );
+    }
 }

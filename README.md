@@ -13,6 +13,10 @@
 
 **Vijaya is an open-source, portable local AI platform.** Carry your models, conversations and knowledge on a removable drive and run inference on the host computer. Local inference needs no account, API key or internet connection.
 
+## Vijaya 2 Asuras preview
+
+The 2.0 alpha adds optional local agents, scoped tools, task runs, reviewed approvals, memory and routines. The [Asuras guide](docs/asuras/README.md) and [implementation ledger](docs/asuras/IMPLEMENTATION_STATUS.md) describe current limits and release gates. The latest stable release remains 1.0.0.
+
 ## Download
 
 Get the Windows x64 or Linux x64 CPU ZIP from [the latest stable release](https://github.com/Siddhubn/Vijaya/releases/latest). Extract the entire `Vijaya` directory to a writable drive.

@@ -15,6 +15,9 @@ struct Desktop {
     runtime: Arc<Runtime>,
     identity: String,
     connected: Arc<AtomicBool>,
+    stopping: Arc<AtomicBool>,
+    lease: Arc<Mutex<Option<std::fs::File>>>,
+    admission: Arc<tokio::sync::RwLock<()>>,
 }
 #[tauri::command]
 async fn perform(
@@ -23,6 +26,10 @@ async fn perform(
     data: Value,
     state: State<'_, Desktop>,
 ) -> Result<Value, String> {
+    let _admission = state.admission.read().await;
+    if state.stopping.load(Ordering::SeqCst) {
+        return Err("Vijaya is preparing for removal.".into());
+    }
     let identity = std::fs::read_to_string(state.root.path.join("state/device-id")).ok();
     if !state.connected.load(Ordering::SeqCst) || identity.as_deref() != Some(&state.identity) {
         return Err("Portable storage disconnected. Reconnect the same drive.".into());
@@ -33,6 +40,7 @@ async fn perform(
         let s=||Store::open(&root);
         let field=|k:&str|data[k].as_str().map(str::to_owned).ok_or_else(||anyhow::anyhow!("Missing {k}"));
         Ok(match action.as_str(){
+            "asuras"=>{let op=field("operation")?;vijaya_core::asuras::dispatch(&root,&runtime,&op,data["payload"].clone()).await?},
             "dashboard"=>{let store=s()?;json!({"hardware":hardware::scan(&root),"models":registry::list(&store)?,"conversations":store.conversations()?,"active":registry::active(&root)?,"runtime":runtime.status().await,"root":root.path})},
             "hardware"=>json!(hardware::scan(&root)),
             "models"=>json!(registry::list(&s()?)?),
@@ -41,7 +49,7 @@ async fn perform(
             "configure_vision"=>{vijaya_core::vision::configure(&root,&field("id")?,Path::new(&field("projector")?))?;json!({"ok":true})},
             "clear_vision"=>{let mut cfg=Config::load(&root.path)?;cfg.vision=Default::default();cfg.save(&root.path)?;json!({"ok":true})},
             "rename_model"=>{registry::rename(&root,&field("id")?,&field("name")?)?;json!({"ok":true})},
-            "benchmark"=>vijaya_core::benchmark::run(&root,&field("id")?).await?,
+            "benchmark"=>vijaya_core::benchmark::run_with(&root,&field("id")?,&runtime).await?,
             "search_conversations"=>json!(s()?.search_conversations(&field("query")?)?),
             "rename_conversation"=>{s()?.rename_conversation(&field("id")?,&field("title")?)?;json!({"ok":true})},
             "delete_all"=>json!({"deleted":s()?.delete_all_conversations(data["confirmed"]==true)?}),
@@ -126,6 +134,45 @@ async fn perform(
     }.await;
     result.map_err(|e| e.to_string())
 }
+#[tauri::command]
+async fn prepare_removal(
+    app: tauri::AppHandle,
+    state: State<'_, Desktop>,
+) -> Result<Value, String> {
+    if state.stopping.swap(true, Ordering::SeqCst) {
+        return Err("Removal is already in progress.".into());
+    }
+    // Stop admission and cancel Asuras before waiting for active requests to drain.
+    let result: anyhow::Result<()> = async {
+        let rt = state.runtime.clone();
+        let root = state.root.clone();
+        let _ =
+            vijaya_core::asuras::dispatch(&root, &rt, "stop-all", json!({"confirm":true})).await;
+        rt.stop().await?;
+        let _exclusive_admission = state.admission.write().await;
+        rt.stop().await?;
+        state.connected.store(false, Ordering::SeqCst);
+        *state.lease.lock().unwrap() = None;
+        if let Err(error) = root.safe_remove() {
+            if let Ok(lease) = root.session_lock() {
+                *state.lease.lock().unwrap() = Some(lease);
+                state.connected.store(true, Ordering::SeqCst);
+            }
+            return Err(error);
+        }
+        Ok(())
+    }
+    .await;
+    if let Err(error) = result {
+        state.stopping.store(false, Ordering::SeqCst);
+        return Err(error.to_string());
+    }
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        app.exit(0);
+    });
+    Ok(json!({"clean":true}))
+}
 fn main() {
     let root = PortableRoot::discover(None).expect("Cannot open portable root");
     let identity = std::fs::read_to_string(root.path.join("state/device-id"))
@@ -134,7 +181,17 @@ fn main() {
         root.session_lock().expect("Portable storage is busy"),
     )));
     let connected = Arc::new(AtomicBool::new(true));
+    let stopping = Arc::new(AtomicBool::new(false));
+    let admission = Arc::new(tokio::sync::RwLock::new(()));
+    let background_admission = admission.clone();
+    let background_stopping = stopping.clone();
+    let monitor_stopping = stopping.clone();
+    let monitor_admission = admission.clone();
+    let desktop_lease = lease.clone();
     let runtime = Arc::new(Runtime::new(root.clone()));
+    let background_root = root.clone();
+    let background_runtime = runtime.clone();
+    let background_connected = connected.clone();
     let monitor_root = root.clone();
     let monitor_runtime = runtime.clone();
     let monitor_connected = connected.clone();
@@ -145,12 +202,35 @@ fn main() {
             runtime,
             identity,
             connected,
+            stopping,
+            lease: desktop_lease,
+            admission,
         })
         .setup(move |app| {
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 loop {
+                    let guard = background_admission.read().await;
+                    if background_connected.load(Ordering::SeqCst)
+                        && !background_stopping.load(Ordering::SeqCst)
+                    {
+                        let _ = vijaya_core::asuras::background_once(
+                            &background_root,
+                            &background_runtime,
+                        )
+                        .await;
+                    }
+                    drop(guard);
+                    tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                }
+            });
+            tauri::async_runtime::spawn(async move {
+                loop {
                     tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                    let _guard = monitor_admission.read().await;
+                    if monitor_stopping.load(Ordering::SeqCst) {
+                        continue;
+                    }
                     let present =
                         std::fs::read_to_string(monitor_root.path.join("state/device-id"))
                             .ok()
@@ -181,7 +261,7 @@ fn main() {
             });
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![perform])
+        .invoke_handler(tauri::generate_handler![perform, prepare_removal])
         .run(tauri::generate_context!())
         .expect("Desktop failed");
 }

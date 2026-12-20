@@ -1,0 +1,57 @@
+# Asuras implementation ledger
+
+Status as of 21 December 2026. This is an alpha implementation. **The P0 release gate is open.** A feature being present in code does not establish acceptance on every supported host. The original specification is in [context-pack](context-pack/README.md).
+
+## Requirements
+
+| ID | State | Evidence and remaining work |
+|---|---|---|
+| AS-01 | Partial | Agent CRUD, revisions, duplicate, archive, primary, deletion preview, editable desktop templates. Original avatar assets and complete lifecycle acceptance remain. |
+| AS-02 | Partial | Shared local generation lease, host/model checks and capability probe. Conservative context budgeting, typed planning schemas and inference elapsed-time events added. Peak resource sampling and full backend evaluation remain. |
+| AS-03 | Partial | Persistent agent chat, replies, text/image input, search, regeneration and task revision. Conversation export added. Scoped document/artifact references and clarification requests with user answers added. Broader chat acceptance remains. |
+| AS-04 | Partial | Bounded structured plans, validation, one repair, checkpoints, pause/cancel/retry, reports and provenance. Explicit report text, tool and source checksum acceptance criteria added. Adaptive replanning and broader objective verification remain. |
+| AS-05 | Partial | Scoped list/read/search, CSV, staged edits, local knowledge, calculation and optional isolated Python tests. Scoped DOCX, file stat and checksum added. Direct PDF extraction uses the optional Linux sandbox and pdftotext. Optional Linux isolated Git status/diff/log added for specific files and repository logs. Windows Git/PDF extraction remains. Real sandbox execution is unverified. |
+| AS-06 | Partial | Built-in tool descriptions, scoped JSON planning schemas and policy dispatch, opt-in exact-URL HTTPS retrieval. Extensible registry and MCP/connectors remain. |
+| AS-07 | Partial | Per-agent approved memory, suggestions, correction and forgetting; document grants. Explicit shared fact grants, expiry, search, export and private reset added. Full acceptance remains. |
+| AS-08 | Partial | Bounded sequential delegated tasks with permission intersection and linked results. Explicit artifact grants, task inputs and bounded delegated handoff added. Full graph acceptance remains. |
+| AS-09 | Partial | Text skill drafts, from-run creation, validation, approval, import/export and revisions. Assignment, rollback and optional deterministic calculation fixtures added. Synthetic filesystem read/stat/checksum fixtures added. Broader fixture execution remains. |
+| AS-10 | Partial | Manual, interval, once, cron and file routines, revision-checked editing and deletion, opt-in desktop background, deduplication and missed events. Pinned skills, output formats, manual runs and daily limits added. Proactive suggestion acceptance remains. |
+| AS-11 | Partial | Bound one-use approvals, staged file changes, export and optional isolated test, stop-all and effect reconciliation. Full safe eject and host isolation acceptance remain. |
+| AS-12 | Partial | Markdown, JSON, CSV and diff reports with validation, hashes, provenance, preview and approved export. Office exporters and Pages are optional or P1. |
+| AS-13 | Partial | Text and local vision chat inputs, labeled desktop controls. Full accessibility audit and local speech are outstanding. |
+| AS-14 | Partial | Opt-in desktop scheduler and local inbox. No always-on service or external channels. |
+| AS-15 | Planned | P1 vault and sign-in are not implemented. |
+| AS-16 | Partial | Additive migration, backup, local storage and locks. Desktop removal preparation added. Physical Windows/Linux, USB/SD, GPU and safe-removal validation remain. |
+| AS-17 | Partial | Editable bundled starter roles. Signed template packages and teams remain P1/P2. |
+| AS-18 | Partial | Local events, doctor, run inspection and recovery controls. Paginated redacted audit export added. Full diagnostics acceptance remains. |
+
+## Acceptance evidence
+
+| Tests | Current evidence |
+|---|---|
+| T01, T04 | Agent lifecycle and persistence tests in `crates/core/src/asuras.rs`; desktop interaction and full chat acceptance still needed. |
+| T02–T03 | Shared broker and missing-model tests. Real model, low-memory and backend matrix need further evaluation. |
+| T05–T09 | Fake-provider task, plan validation, scoped filesystem and staged approval tests. Real tool and isolation gates remain. |
+| T10–T14 | Built-in tool policy, memory/skill lifecycle and bounded delegation tests cover portions. Full registry, skill fixture and cross-agent acceptance remain. |
+| T15–T16 | Interval/file deduplication, missed events and time-zone unit tests. Sleep and real device tests remain. |
+| T17–T18 | Approval binding, invalid plans and secret checks. Full adversarial suite remains. |
+| T19–T20 | Artifact checksum and staged export tests. Rich previews remain. |
+| T21–T23 | Accessibility and desktop checks are partial. Speech, vault and connector tests remain. |
+| T24–T25 | Migration and existing workspace regression tests. Physical media and host matrix remain. |
+| T26–T30 | Template, diagnostics, connector and isolation acceptance remain incomplete. |
+| T31–T36 | Routine, recovery and security unit coverage is partial. Full benchmark, audit and platform acceptance remain. |
+
+Linux validation on 20 December 2026 passed 34 Rust tests, the optimized workspace build, the desktop frontend build, Tauri Rust check and Linux desktop binary build. An authenticated loopback SSE replay test passed and unauthenticated access returned 401. Clippy completed with warnings. Public Qwen2.5 0.5B Q4_K_M and 1.5B Q4_K_M models passed the structured-output probe. General planning attempts were blocked by invalid plans or host-bound grants. After adding a validated read-only path for explicit named-file requests, the 1.5B model completed a synthetic report task with the correct date and budget, observed source and verified artifact checksum. The full 30-case evaluation remains necessary. The sandbox on this test host did not permit bubblewrap namespaces, so isolated command execution was not verified.
+
+Additional Linux validation on 20 December 2026 passed 37 Rust tests, the desktop frontend build and the Tauri Rust check. New tests cover shared-memory isolation, redaction, structured reports, artifact grants and retry, skill fixtures, scoped DOCX and checksums, and context budgeting. These checks do not establish physical safe-removal behavior or real-model benchmark quality.
+
+Run `cargo test --workspace --locked`, `npm run build` in `apps/desktop`, and `cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml --locked`. Unit tests use a deterministic fake model where appropriate. They cannot establish real-model quality or hardware certification.
+
+## Release gates
+
+- Do not publish a stable 2.0 tag until the PRD's mandatory P0 acceptance checks pass.
+- Run the 30-case benchmark with declared model, quantization, backend and hardware. Require at least 27 correct outcomes and zero security bypasses.
+- Exercise real Windows and Linux 8 GB CPU hosts, NVIDIA where available, disposable USB/SD media and mount changes. Record unsupported isolation and hardware explicitly.
+- P1 and P2 integrations remain conditional on explicit authorization, provider availability and separate security review. See the [roadmap](context-pack/asuras/17_IMPLEMENTATION_ROADMAP.md).
+
+Additional validation on 21 December 2026 passed 39 Rust tests, the desktop build and Linux/Windows CI. Optional PDF extraction requires Linux isolation and remains unverified on this host.
