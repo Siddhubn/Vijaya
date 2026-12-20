@@ -768,7 +768,10 @@ pub(super) async fn execute_with(
             }
             transition(&s,run,"planning","running",None)?;
         }
+        let mut recovered=false;
+        let observations= 'execution: loop {
         let mut observations=Vec::<Value>::new();
+        let mut replacement_plan=None;
         for (index,step) in plan.steps.iter().enumerate() {
             let previous:Option<String>={let s=Store::open(root)?;
                 s.conn.query_row("SELECT observation_json FROM asura_steps WHERE run_id=?1 AND step_key=?2 AND state='observed'",params![run,step.key],|r|r.get(0)).optional()?.flatten()
@@ -784,7 +787,8 @@ pub(super) async fn execute_with(
                 event(&s,Some(run),Some(&agent),"clarification.requested",json!({"question":question}))?;
                 return Ok(json!({"run_id":run,"status":"awaiting_clarification","question":question}));
             }
-            let observation=if step.tool=="memory.propose" {
+            let attempt:Result<Value>=async {
+            Ok(if step.tool=="memory.propose" {
                 let s=Store::open(root)?;ensure_running(&s,run)?;
                 let body=field(&step.args,"body",4000)?;reject_secrets(body)?;
                 let mid=id();
@@ -853,6 +857,34 @@ pub(super) async fn execute_with(
                     relative_parts(&path)?;args["relative"]=json!(path);
                 }
                 tool(&s,root,&agent,&step.tool,&args,&resources)?
+            })
+            }.await;
+            let observation=match attempt {
+                Ok(value)=>value,
+                Err(error)=>{
+                    let local_read=|name:&str| ["fs.list","fs.read_text","fs.stat","fs.checksum","fs.search","csv.inspect","math.calculate","knowledge.query","artifact.read"].contains(&name);
+                    if recovered || mode!="live" || !plan.steps.iter().all(|s|local_read(&s.tool)) {
+                        return Err(error);
+                    }
+                    {let s=Store::open(root)?;ensure_running(&s,run)?;}
+                    let context=json!({"objective":objective,"failed_step":step.key,"error":error.to_string().chars().take(300).collect::<String>(),
+                        "observations_untrusted":observations,"resources":resources,"documents":documents,"artifacts":artifacts}).to_string();
+                    ensure!(context.len()<=24000,"Recovery context exceeds limit");
+                    let raw=generate_run_format(root,rt,run,&model,json!([
+                        {"role":"system","content":"Return a replacement plan using only authorized local read-only tools. Previous reads may be repeated. Ask the user for clarification if needed."},
+                        {"role":"user","content":context}
+                    ]),Some(tools::plan_schema(&resources,&[],&[],&documents,&artifacts))).await?;
+                    let next:Plan=serde_json::from_str(raw.trim()).context("Invalid recovery plan")?;
+                    ensure!(next.steps.iter().all(|s|local_read(&s.tool)||s.tool=="user.clarify"),"Recovery cannot perform effects");
+                    let s=Store::open(root)?;ensure_running(&s,run)?;
+                    validate_plan(&s,root,&agent,&next,&resources,&[],&[],&documents,&artifacts)?;
+                    let raw=serde_json::to_string(&next)?;
+                    s.conn.execute("UPDATE asura_plans SET plan_json=?1,digest=?2,created_at=?3 WHERE run_id=?4",params![raw,digest(raw.as_bytes()),now(),run])?;
+                    s.conn.execute("DELETE FROM asura_steps WHERE run_id=?1",[run])?;
+                    event(&s,Some(run),Some(&agent),"planning.recovered",json!({"steps":next.steps.len(),"digest":digest(raw.as_bytes())}))?;
+                    replacement_plan=Some(next);
+                    break;
+                }
             };
             let s=Store::open(root)?;ensure_running(&s,run)?;
             let mut bounded=observation;
@@ -863,6 +895,13 @@ pub(super) async fn execute_with(
             event(&s,Some(run),Some(&agent),"tool.observed",json!({"tool":step.tool,"step":step.key,"sha256":bounded["sha256"]}))?;
             observations.push(json!({"step":step.key,"tool":step.tool,"result":bounded}));
         }
+        if let Some(next)=replacement_plan {
+            plan=next;
+            recovered=true;
+            continue 'execution;
+        }
+        break 'execution observations;
+        };
         let criteria=controls::task_criteria(&Store::open(root)?,run)?;
         let context=json!({"objective":objective,"acceptance_criteria":criteria,"observations_untrusted":observations,"skill_untrusted":skill}).to_string();
         ensure!(context.len()<=24000,"Report context budget exceeded");
