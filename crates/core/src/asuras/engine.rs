@@ -354,6 +354,52 @@ pub(super) trait ModelProvider: Sync {
         self.generate(model, messages)
     }
 }
+#[cfg(windows)]
+fn windows_working_set(pid: u32) -> Option<u64> {
+    use std::ffi::c_void;
+    type Handle = *mut c_void;
+    #[repr(C)]
+    struct Counters {
+        size: u32,
+        page_faults: u32,
+        peak_working_set: usize,
+        working_set: usize,
+        peak_paged_pool: usize,
+        paged_pool: usize,
+        peak_nonpaged_pool: usize,
+        nonpaged_pool: usize,
+        pagefile: usize,
+        peak_pagefile: usize,
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> Handle;
+        fn CloseHandle(handle: Handle) -> i32;
+    }
+    #[link(name = "psapi")]
+    extern "system" {
+        fn GetProcessMemoryInfo(handle: Handle, counters: *mut Counters, size: u32) -> i32;
+    }
+    unsafe {
+        let handle = OpenProcess(0x0410, 0, pid);
+        if handle.is_null() {
+            return None;
+        }
+        let mut counters: Counters = std::mem::zeroed();
+        counters.size = std::mem::size_of::<Counters>() as u32;
+        let ok = GetProcessMemoryInfo(
+            handle,
+            &mut counters,
+            std::mem::size_of::<Counters>() as u32,
+        ) != 0;
+        CloseHandle(handle);
+        if ok {
+            Some(counters.working_set as u64)
+        } else {
+            None
+        }
+    }
+}
 impl ModelProvider for Runtime {
     fn resource_sample(
         &self,
@@ -372,7 +418,11 @@ impl ModelProvider for Runtime {
                         .checked_mul(1024)
                 })
             }
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(windows)]
+            {
+                windows_working_set(pid)
+            }
+            #[cfg(not(any(target_os = "linux", windows)))]
             {
                 let _ = pid;
                 None
