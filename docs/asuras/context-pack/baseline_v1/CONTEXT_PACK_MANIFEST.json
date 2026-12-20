@@ -1,0 +1,40 @@
+{
+  "product": "PortaLLM",
+  "context_pack_version": "1.0.0",
+  "canonical_prd": "00_PRD.md",
+  "documents": [
+    "00_PRD.md",
+    "01_CONTEXT_PACK_INDEX.md",
+    "02_PRODUCT_PRINCIPLES.md",
+    "03_SYSTEM_ARCHITECTURE.md",
+    "04_REQUIREMENTS_TRACEABILITY.md",
+    "05_TECHNOLOGY_STACK.md",
+    "06_HARDWARE_CAPABILITY_ENGINE.md",
+    "07_MODEL_REGISTRY_AND_RECOMMENDATION.md",
+    "08_RUNTIME_AND_INFERENCE.md",
+    "09_PORTABLE_STORAGE_AND_PERSISTENCE.md",
+    "10_DATA_SCHEMA.md",
+    "11_API_SPECIFICATION.md",
+    "12_CLI_SPECIFICATION.md",
+    "13_UI_UX_SPECIFICATION.md",
+    "14_RAG_AND_MULTIMODAL.md",
+    "15_SECURITY_PRIVACY_THREAT_MODEL.md",
+    "16_CROSS_PLATFORM_AND_PACKAGING.md",
+    "17_FAILURE_RECOVERY_DIAGNOSTICS.md",
+    "18_TESTING_ACCEPTANCE_BENCHMARKS.md",
+    "19_IMPLEMENTATION_ROADMAP.md",
+    "20_CURSOR_IMPLEMENTATION_RULES.md",
+    "21_REPOSITORY_STRUCTURE.md",
+    "22_CONFIGURATION_REFERENCE.md",
+    "23_ARCHITECTURAL_DECISIONS.md",
+    "24_DEFINITION_OF_DONE.md"
+  ],
+  "principles": [
+    "local_inference_only",
+    "portable_storage",
+    "hardware_adaptation",
+    "official_model_sources",
+    "persistent_local_state",
+    "offline_first"
+  ]
+}

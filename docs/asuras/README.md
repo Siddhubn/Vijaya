@@ -1,0 +1,63 @@
+# Asuras in Vijaya 2
+
+Asuras are local agents with separate profiles, conversations and reviewed memory. They share Vijaya's installed model runtime. This branch is a **2.0 alpha**. The [implementation ledger](IMPLEMENTATION_STATUS.md) records remaining work and verification limits.
+
+The original [Asuras context pack](context-pack/README.md) is preserved here. Its [PRD](context-pack/asuras/00_ASURAS_V2_PRD.md) defines P0 for 2.0, P1 for 2.1 and conditional P2 for 2.2 and later. Original baseline files are preserved without edits.
+
+## Start
+
+1. Build Vijaya using the [development guide](../development.md), or run a build of this branch.
+2. Import and activate a compatible local GGUF model. Install the matching llama-server runtime as described in the [getting started guide](../getting-started.md).
+3. Open Asuras in the desktop and enable it. Create an agent from a template, edit its boundaries, and grant only the directories or indexed documents it needs.
+4. In Desk, select the grants and assign an objective. Use plan mode to review a plan before starting it. Inspect run events, sources and the generated artifact in Runs and Artifacts.
+5. Review each exact action in Approvals. Approval is single-use and bound to a digest. Chat messages cannot grant approval.
+
+The CLI uses the same local services. Replace the example IDs and path with your own values.
+
+```sh
+./Vijaya asuras status
+./Vijaya asuras enable
+./Vijaya asuras create --name Vichara --brief 'Review local sources and cite observations.'
+./Vijaya asuras grant AGENT_ID /absolute/path/to/folder
+./Vijaya asuras run AGENT_ID --goal 'Summarize the approved folder with sources' --resource GRANT_ID --wait
+./Vijaya asuras runs
+./Vijaya asuras inspect RUN_ID
+./Vijaya asuras approvals
+./Vijaya asuras doctor
+```
+
+For additional operations use `asuras call OPERATION --data '{"key":"value"}'`. Examples include `knowledge.grant`, `skill.create`, `skill.test`, `skill.approve`, `routine.create`, `routine.enable`, `background`, `tools.list` and `artifact.export.request`. Inspect the operation implementation in [asuras.rs](../../crates/core/src/asuras.rs) and [effects.rs](../../crates/core/src/asuras/effects.rs) for current payloads. CLI `--help` lists commands.
+
+## Behavior and boundaries
+
+- Asuras is off by default. Background processing and online research are independently opt-in. The desktop runs the background scheduler while open. The CLI can explicitly execute a queued run.
+- Local inference uses a shared generation lease. Agents do not share chat history or private memory. A capability probe can block a model from task execution while ordinary chat remains available.
+- The planner produces bounded JSON, validated before dispatch. Filesystem access is constrained to granted roots. Linux requires openat2 support. Windows uses handle-relative access. Unsupported hosts disable these tools.
+- Reports are stored locally with checksums and source references. Staged edits leave original files unchanged until an exact, one-use approval is granted. Export and apply recheck their bindings before writing.
+- The optional Python test helper requires Linux bubblewrap, working user namespaces and Python 3. It runs a disposable copy without network or host write access. Windows command execution is unavailable.
+- Online research fetches only exact approved public HTTPS URLs, without redirects or proxies. It sends the URL to that site. Strict offline is the default. No remote model inference is provided.
+- Memory suggestions require review. Skills are untrusted text and cannot expand permissions. Routine triggers are deduplicated and run only while the authorized application and drive are available.
+- Stop all cancels work and disables background processing. Inspect interrupted or uncertain effects before retrying. Keep a backup before migrating a valuable workspace.
+
+## API
+
+The authenticated loopback API uses the same services. The bearer token is required for all Asuras routes. Do not put it in a URL or share it. See [local API](../local-api.md) for the V1 server and authentication.
+
+- `GET /v2/asuras/capabilities` and `GET /v2/asuras/tools` report available capabilities and tool descriptions.
+- `GET/POST /v2/asuras/agents`, `GET/PATCH/DELETE /v2/asuras/agents/{id}` manage agents. Delete requires a preview token and confirmation.
+- `POST /v2/asuras/tasks`, `GET /v2/asuras/runs`, `GET /v2/asuras/runs/{id}` manage tasks.
+- `GET /v2/asuras/runs/{id}/events?after=SEQ` streams events using server-sent events. Reconnect with the last received sequence.
+- `POST /v2/asuras/{operation}` exposes the shared operation service. This includes enablement and reviewed actions. Use the same confirmation and digest requirements as the desktop.
+
+## Development
+
+```sh
+cargo test --workspace --locked
+cargo build --release --workspace --locked
+cd apps/desktop
+npm ci
+npm run build
+cargo check --manifest-path src-tauri/Cargo.toml --locked
+```
+
+The schema migration is additive and takes a consistent backup of an existing database before upgrading. Consult the ledger before making release or hardware compatibility claims.
