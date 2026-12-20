@@ -136,7 +136,10 @@ export default function Asuras({models}:{models:{id:string;name:string}[]}){
     {['blocked','interrupted','cancelled'].includes(r.status)&&<button onClick={()=>void guard(async()=>{const d=await api('run',{id:r.id});const web_confirm=confirmPreviousUrls(d.run.urls_json);await mutate('retry',{id:r.id,web_confirm})})}>Retry as new run</button>}
     {['preparing','running','verifying'].includes(r.status)&&<button onClick={()=>void guard(()=>mutate('recover',{id:r.id}))}>Recover stopped run</button>}
    </div></div>)}
-   {running&&<p role="status">Executing {running}</p>}{detail&&<><pre>{JSON.stringify(detail,null,2)}</pre>
+   {running&&<p role="status">Executing {running}</p>}{detail&&<>
+    {(detail.children||[]).map((child:Row)=><div className="item" key={child.id}><div>{child.objective}<small>{child.status}{child.error?' · '+child.error:''}</small></div><button onClick={()=>void guard(async()=>setDetail(await api('run',{id:child.id})))}>Inspect child</button></div>)}
+    {detail.budget&&<p>Shared budget · {detail.budget.tool_calls}/{detail.budget.max_tool_calls} tool calls · {detail.budget.children}/{detail.budget.max_children} children</p>}
+    <pre>{JSON.stringify(detail,null,2)}</pre>
     {(detail.stages||[]).map((s:Row)=><div className="item" key={s.id}><strong>{s.relative_path}</strong><button onClick={()=>void guard(async()=>{setDetail({...detail,preview:await api('stage.preview',{id:s.id})})})}>Preview change</button><button onClick={()=>{if(confirm('Request approval for this staged change?'))void guard(async()=>{await api('apply.request',{stage_id:s.id,confirm:true});setNotice('Review in Approvals.')})}}>Request apply approval</button></div>)}
     {detail.preview&&<pre>{detail.preview.diff}</pre>}
     {status.sandboxed_commands&&chosen.length>0&&<button onClick={()=>{if(confirm('Copy the selected directory into an isolated Python test workspace?'))void guard(async()=>{await api('test.request',{run_id:detail.run.id,resource_id:chosen[0],confirm:true});setNotice('Review the test request in Approvals.')})}}>Request isolated test</button>}

@@ -257,6 +257,7 @@ pub(super) async fn run(source: &PortableRoot, rt: &Runtime, v: &Value) -> Resul
                     None,
                 )?;
                 let run = job["run_id"].as_str().context("Missing run")?;
+                transition(&s, run, "queued", "running", None)?;
                 let step: engine::PlanStep = serde_json::from_value(
                     json!({"key":"child","tool":"asura.delegate",
                 "args":{"agent_id":other,"objective":"Summarize fixture","resources":[]},"depends_on":[]}),

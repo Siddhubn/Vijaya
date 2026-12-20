@@ -693,7 +693,22 @@ pub(super) fn delegate(
         .collect();
     let request = json!({"agent_id":target,"objective":step.args["objective"],"resources":child_refs,"delegates":remaining,"artifacts":shared,
         "idempotency_key":format!("delegate:{run}:{}",step.key)});
-    let child = submit(s, &request, Some(run))?;
+    let reservation = budget::reserve_child(
+        s,
+        run,
+        request["idempotency_key"].as_str().unwrap_or(""),
+        target,
+        field(&step.args, "objective", 4000)?,
+    )?;
+    let child = match submit(s, &request, Some(run)) {
+        Ok(child) => child,
+        Err(error) => {
+            if let Some(root) = reservation {
+                budget::release_child(s, &root)?;
+            }
+            return Err(error);
+        }
+    };
     Ok(child["run_id"]
         .as_str()
         .context("Missing child run")?
@@ -811,6 +826,9 @@ pub(super) async fn execute_with(
             if let Some(first)=plan.steps.first() {
                 let failure={
                     let s=Store::open(root)?;
+                    if ["fs.list","fs.read_text","fs.stat","fs.checksum","fs.search","csv.inspect"].contains(&first.tool.as_str()) {
+                        budget::charge(&s,run)?;
+                    }
                     match first.tool.as_str() {
                         "fs.list"|"fs.read_text"|"fs.stat"|"fs.checksum" => tool(&s,root,&agent,&first.tool,&first.args,&resources).err(),
                         "fs.search"=>search_files(&s,root,&agent,&first.args,&resources).err(),
@@ -857,6 +875,7 @@ pub(super) async fn execute_with(
                 observations.push(json!({"step":step.key,"tool":step.tool,"result":serde_json::from_str::<Value>(&raw)?}));
                 continue
             }
+            budget::charge(&Store::open(root)?,run)?;
             if step.tool=="user.clarify" {
                 let s=Store::open(root)?;ensure_running(&s,run)?;
                 let question=field(&step.args,"question",500)?;
