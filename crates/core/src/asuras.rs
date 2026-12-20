@@ -905,6 +905,14 @@ pub async fn dispatch(root: &PortableRoot, rt: &Runtime, op: &str, v: Value) -> 
             Ok(json!({"id":thread,"conversation_id":c.id}))
         },
         "threads"=>{let agent=field(&v,"agent_id",100)?;profile(&s,agent)?;rows(&s,"SELECT t.id AS thread_id,t.conversation_id,c.title,c.updated_at FROM asura_threads t JOIN conversations c ON c.id=t.conversation_id WHERE t.agent_id=?1 ORDER BY c.updated_at DESC LIMIT 100",&[&agent])},
+        "thread.export"=>{
+            let agent=field(&v,"agent_id",100)?;
+            let cid=field(&v,"conversation_id",100)?;
+            let title:String=s.conn.query_row("SELECT c.title FROM asura_threads t JOIN conversations c ON c.id=t.conversation_id WHERE t.agent_id=?1 AND t.conversation_id=?2",params![agent,cid],|r|r.get(0)).context("Thread not found for this agent")?;
+            let messages=rows(&s,"SELECT m.id,m.role,m.content,x.reply_to,m.created_at FROM messages m LEFT JOIN asura_message_meta x ON x.message_id=m.id WHERE m.conversation_id=?1 ORDER BY m.rowid LIMIT 10001",&[&cid])?;
+            ensure!(messages.as_array().is_some_and(|a|a.len()<=10000),"Thread exceeds export limit");
+            Ok(json!({"schema":"asuras.thread/v1","agent_id":agent,"conversation_id":cid,"title":title,"messages":messages}))
+        },
         "thread"=>{let agent=field(&v,"agent_id",100)?;let cid=field(&v,"conversation_id",100)?;let _:String=s.conn.query_row("SELECT conversation_id FROM asura_threads WHERE agent_id=?1 AND conversation_id=?2",params![agent,cid],|r|r.get(0))?;rows(&s,"SELECT m.id,m.role,m.content,m.attachments_json,x.reply_to,m.created_at FROM messages m LEFT JOIN asura_message_meta x ON x.message_id=m.id WHERE m.conversation_id=?1 ORDER BY m.rowid LIMIT 256",&[&cid])},
         "threads.search"=>{let agent=field(&v,"agent_id",100)?;let q=field(&v,"query",500)?;
             rows(&s,"SELECT DISTINCT t.conversation_id,c.title,c.updated_at FROM asura_threads t JOIN conversations c ON c.id=t.conversation_id JOIN messages m ON m.conversation_id=c.id WHERE t.agent_id=?1 AND instr(lower(m.content),lower(?2))>0 ORDER BY c.updated_at DESC LIMIT 100",&[&agent,&q])},
