@@ -1903,6 +1903,46 @@ mod execution_tests {
     }
     #[cfg(any(target_os = "linux", windows))]
     #[tokio::test]
+    async fn mid_run_read_failure_replans_once() {
+        let (tmp, root, s) = setup();
+        let a = agent(&s, "Reader");
+        let dir = tmp.path().join("sources");
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("notes.txt"), "Notes").unwrap();
+        fs::write(dir.join("bad.csv"), "a,b\nonly-one\n").unwrap();
+        let rid = grant(&s, &root, &json!({"agent_id":a,"path":dir,"confirm":true})).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let run = submit(
+            &s,
+            &json!({"agent_id":a,"objective":"Review sources","resources":[rid]}),
+            None,
+        )
+        .unwrap()["run_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let first = json!({"steps":[
+            {"key":"read","tool":"fs.read_text","args":{"resource_id":rid,"relative":"notes.txt"},"depends_on":[]},
+            {"key":"csv","tool":"csv.inspect","args":{"resource_id":rid,"relative":"bad.csv"},"depends_on":["read"]}
+        ]});
+        let next = json!({"steps":[{"key":"read","tool":"fs.read_text","args":{"resource_id":rid,"relative":"notes.txt"},"depends_on":[]}]});
+        let m = model(&[&first.to_string(), &next.to_string(), "# Summary"]);
+        let result = execute_with(&root, &m, &run).await.unwrap();
+        assert_eq!(result["status"], "succeeded");
+        let n: i64 = s
+            .conn
+            .query_row(
+                "SELECT count(*) FROM asura_events WHERE run_id=?1 AND kind='planning.recovered'",
+                [run],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 1);
+    }
+    #[cfg(any(target_os = "linux", windows))]
+    #[tokio::test]
     async fn failed_read_can_replan_once_without_effects() {
         let (tmp, root, s) = setup();
         let a = agent(&s, "Reader");
