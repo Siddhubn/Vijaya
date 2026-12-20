@@ -17,6 +17,7 @@ use std::{
 };
 
 mod controls;
+mod custom_tools;
 mod effects;
 mod engine;
 mod evaluation;
@@ -337,6 +338,9 @@ fn submit(s: &Store, v: &Value, parent: Option<&str>) -> Result<Value> {
             )
             .context("Select an approved skill for this agent")?;
     }
+    let custom_tools: Vec<String> =
+        serde_json::from_value(v.get("custom_tools").cloned().unwrap_or_else(|| json!([])))?;
+    custom_tools::selected(s, agent, &custom_tools)?;
     let criteria = v.get("criteria").cloned().unwrap_or_else(|| json!({}));
     controls::validate_criteria(&criteria)?;
     let format = v["format"].as_str().unwrap_or("markdown");
@@ -349,14 +353,17 @@ fn submit(s: &Store, v: &Value, parent: Option<&str>) -> Result<Value> {
         ["live", "plan", "dry_run"].contains(&mode),
         "Invalid task mode"
     );
-    let hash = digest(&serde_json::to_vec(
-        &json!({"agent":agent,"objective":objective,"parent":parent,"resources":resources,"delegates":delegates,"urls":urls,"documents":documents,"skill":skill_id,"mode":mode,"format":format,"artifacts":artifacts,"criteria":criteria}),
-    )?);
+    let mut request_identity = json!({"agent":agent,"objective":objective,"parent":parent,"resources":resources,"delegates":delegates,"urls":urls,"documents":documents,"skill":skill_id,"mode":mode,"format":format,"artifacts":artifacts,"criteria":criteria});
+    if !custom_tools.is_empty() {
+        request_identity["custom_tools"] = json!(custom_tools);
+    }
+    let hash = digest(&serde_json::to_vec(&request_identity)?);
     if let Some(k) = key {
         let old:Option<(String,String)>=s.conn.query_row("SELECT t.request_digest,r.id FROM asura_tasks t JOIN asura_runs r ON r.task_id=t.id WHERE t.request_key=?1 AND r.parent_id IS ?2 LIMIT 1",params![k,parent],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
         if let Some((h, run)) = old {
             let legacy_matches = if format == "markdown"
                 && artifacts.is_empty()
+                && custom_tools.is_empty()
                 && criteria == json!({})
             {
                 let legacy = digest(&serde_json::to_vec(
@@ -403,6 +410,12 @@ fn submit(s: &Store, v: &Value, parent: Option<&str>) -> Result<Value> {
         "INSERT INTO asura_task_criteria VALUES (?1,?2)",
         params![task, criteria.to_string()],
     )?;
+    for tid in &custom_tools {
+        tx.execute(
+            "INSERT INTO asura_task_custom_tools VALUES (?1,?2)",
+            params![task, tid],
+        )?;
+    }
     for aid in &artifacts {
         tx.execute(
             "INSERT INTO asura_task_artifacts VALUES (?1,?2)",
@@ -714,6 +727,10 @@ fn deletion_preview(s: &Store, agent: &str) -> Result<Value> {
             "SELECT count(*) FROM asura_skills WHERE agent_id=?1",
         ),
         (
+            "custom_tools",
+            "SELECT count(*) FROM asura_custom_tools WHERE agent_id=?1",
+        ),
+        (
             "routines",
             "SELECT count(*) FROM asura_routines WHERE agent_id=?1",
         ),
@@ -800,6 +817,8 @@ fn delete_agent(s: &Store, root: &PortableRoot, v: &Value) -> Result<Value> {
     )?;
     s.conn
         .execute("DELETE FROM asura_tasks WHERE agent_id=?1", [agent])?;
+    s.conn
+        .execute("DELETE FROM asura_custom_tools WHERE agent_id=?1", [agent])?;
     s.conn
         .execute("DELETE FROM asura_skills WHERE agent_id=?1", [agent])?;
     s.conn
@@ -902,7 +921,7 @@ pub async fn dispatch(root: &PortableRoot, rt: &Runtime, op: &str, v: Value) -> 
         return Ok(
             json!({"enabled":enabled(&s)?,"filesystem":cfg!(any(target_os="linux",windows)),"network":s.setting("asuras.network")?.as_deref()==Some("true"),
           "sandboxed_commands":sandbox::available(),"background":s.setting("asuras.background")?.as_deref()==Some("true"),
-          "tools":tools::NAMES,"max_steps":8,"model":registry::active(root)?,
+          "tools":tools::NAMES,"custom_tools":{"supported":true,"type":"reviewed_read_only_aliases","base_tools":["fs.read_text","fs.stat","fs.checksum","math.calculate"]},"max_steps":8,"model":registry::active(root)?,
           "limitations":["External account connectors and browser automation are unavailable","Command isolation requires Linux bubblewrap and Python 3","Filesystem tool availability depends on host handle support"]}),
         );
     }
@@ -998,7 +1017,7 @@ pub async fn dispatch(root: &PortableRoot, rt: &Runtime, op: &str, v: Value) -> 
             if urls.as_array().is_some_and(|a|!a.is_empty()){ensure!(v["web_confirm"]==true,"Confirm online URLs for revised task");}
             let job=submit(&s,&json!({"agent_id":agent,"objective":objective,"resources":serde_json::from_str::<Value>(&res)?,
                 "delegates":serde_json::from_str::<Value>(&del)?,"urls":urls,"web_confirm":v["web_confirm"],
-                "documents":serde_json::from_str::<Value>(&docs)?,"skill_id":skill,"mode":mode,"format":format,"artifacts":controls::task_artifacts(&s,run)?,"criteria":controls::task_criteria(&s,run)?}),None)?;
+                "documents":serde_json::from_str::<Value>(&docs)?,"skill_id":skill,"mode":mode,"format":format,"artifacts":controls::task_artifacts(&s,run)?,"criteria":controls::task_criteria(&s,run)?,"custom_tools":custom_tools::for_run_ids(&s,run)?}),None)?;
             let changed=s.conn.execute("UPDATE asura_runs SET status='cancelled',updated_at=?1 WHERE id=?2 AND updated_at=?3 AND status=?4",params![now(),run,expected,status])?;
             let new_run=job["run_id"].as_str().context("Missing run")?;
             if changed!=1 {s.conn.execute("UPDATE asura_runs SET status='cancelled',error='Steering conflict' WHERE id=?1",[new_run])?;bail!("Run changed");}
@@ -1015,10 +1034,12 @@ pub async fn dispatch(root: &PortableRoot, rt: &Runtime, op: &str, v: Value) -> 
             let urls:Value=serde_json::from_str(&urls)?;
             if urls.as_array().is_some_and(|a|!a.is_empty()){ensure!(v["web_confirm"]==true,"Confirm online URLs before retry");}
             let job=submit(&s,&json!({"agent_id":agent,"objective":obj,"resources":serde_json::from_str::<Value>(&res)?,
-                "delegates":serde_json::from_str::<Value>(&del)?,"urls":urls,"web_confirm":v["web_confirm"],"documents":serde_json::from_str::<Value>(&docs)?,"skill_id":skill,"mode":mode,"format":format,"artifacts":controls::task_artifacts(&s,run)?,"criteria":controls::task_criteria(&s,run)?}),None)?;
+                "delegates":serde_json::from_str::<Value>(&del)?,"urls":urls,"web_confirm":v["web_confirm"],"documents":serde_json::from_str::<Value>(&docs)?,"skill_id":skill,"mode":mode,"format":format,"artifacts":controls::task_artifacts(&s,run)?,"criteria":controls::task_criteria(&s,run)?,"custom_tools":custom_tools::for_run_ids(&s,run)?}),None)?;
             s.conn.execute("UPDATE asura_runs SET retry_of=?1 WHERE id=?2",params![run,job["run_id"].as_str()])?;
             Ok(job)
         },
+        "custom-tool.create"|"custom-tool.test"|"custom-tool.approve"|"custom-tool.revoke"|"custom-tool.list" =>
+            custom_tools::dispatch(&s, &v, op),
         "shared-memory.add"|"shared-memory.list"|"shared-memory.grant"|"shared-memory.revoke"|"shared-memory.forget"=>controls::shared(&s,&v,op),
         "audit.export"=>controls::audit(&s,&v),
         "artifact.available"|"artifact.grant"|"artifact.revoke"=>controls::artifact_access(&s,&v,op),
@@ -2173,7 +2194,7 @@ mod migration_and_policy_tests {
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 7);
+        assert_eq!(version, 8);
         let backups: Vec<_> = fs::read_dir(root.path.join("backups")).unwrap().collect();
         assert_eq!(backups.len(), 1);
         let backup = rusqlite::Connection::open(backups[0].as_ref().unwrap().path()).unwrap();

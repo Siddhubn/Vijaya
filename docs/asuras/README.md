@@ -28,6 +28,12 @@ The CLI uses the same local services. Replace the example IDs and path with your
 
 For additional operations use `asuras call OPERATION --data '{"key":"value"}'`. Examples include `knowledge.grant`, `skill.create`, `skill.test`, `skill.approve`, `routine.create`, `routine.enable`, `background`, `tools.list` and `export.request`. Inspect the operation implementation in [asuras.rs](../../crates/core/src/asuras.rs) and [effects.rs](../../crates/core/src/asuras/effects.rs) for current payloads. CLI `--help` lists commands.
 
+## Reviewed custom tools
+
+The Tools view creates immutable revisions of declarative aliases for `fs.read_text`, `fs.stat`, `fs.checksum` and `math.calculate`. Each revision requires a synthetic fixture test and explicit approval. These tools reuse the built-in argument schemas and permission checks. They cannot run code or grant access to additional resources.
+
+For CLI and API use, call `custom-tool.create` with `agent_id`, `name`, `base_tool`, `description` and a fixture such as `{"args":{"text":"hello"},"expected":5}` for `fs.stat`. Call `custom-tool.test`, then `custom-tool.approve` with `agent_id`, `id` and `confirm:true`. Supply approved IDs in a task's `custom_tools` array. `custom-tool.revoke` blocks subsequent use, including pending runs. `custom-tool.list` lists revisions for an agent. MCP and executable plugins remain unavailable.
+
 ## Reports, memory and procedures
 
 Task reports support `markdown`, `json`, `csv` and `diff`. Select a format in Desk or use `--format` in the CLI. Structured reports are validated before storage, and artifact previews include the checksum and observed sources. CSV reports reject formula-like cells. Export requires a separate approval.
