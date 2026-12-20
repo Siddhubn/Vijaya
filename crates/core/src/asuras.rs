@@ -948,6 +948,7 @@ pub async fn dispatch(root: &PortableRoot, rt: &Runtime, op: &str, v: Value) -> 
         "threads.search"=>{let agent=field(&v,"agent_id",100)?;let q=field(&v,"query",500)?;
             rows(&s,"SELECT DISTINCT t.conversation_id,c.title,c.updated_at FROM asura_threads t JOIN conversations c ON c.id=t.conversation_id JOIN messages m ON m.conversation_id=c.id WHERE t.agent_id=?1 AND instr(lower(m.content),lower(?2))>0 ORDER BY c.updated_at DESC LIMIT 100",&[&agent,&q])},
         "grant"=>grant(&s,root,&v),
+        "knowledge.available"=>{let agent=field(&v,"agent_id",100)?;profile(&s,agent)?;rows(&s,"SELECT d.id,coalesce(d.source_name,d.path) AS name,d.sha256 FROM documents d JOIN asura_knowledge g ON g.document_id=d.id WHERE g.agent_id=?1 AND g.revoked=0 ORDER BY d.id LIMIT 100",&[&agent])},
         "knowledge.documents"=>rows(&s,"SELECT id,coalesce(source_name,path) AS name,sha256 FROM documents ORDER BY created_at DESC LIMIT 100",&[]),
         "knowledge.grant"|"knowledge.revoke"=>{
             let agent=field(&v,"agent_id",100)?;profile(&s,agent)?;let doc=field(&v,"document_id",100)?;
@@ -2079,7 +2080,7 @@ mod migration_and_policy_tests {
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 6);
+        assert_eq!(version, 7);
         let backups: Vec<_> = fs::read_dir(root.path.join("backups")).unwrap().collect();
         assert_eq!(backups.len(), 1);
         let backup = rusqlite::Connection::open(backups[0].as_ref().unwrap().path()).unwrap();

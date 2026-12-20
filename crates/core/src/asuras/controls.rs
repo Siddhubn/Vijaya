@@ -131,7 +131,7 @@ pub(super) fn audit(s: &Store, v: &Value) -> Result<Value> {
     Ok(json!({"entries":entries,"next":next,"redacted":true}))
 }
 
-// Fixtures run only the deterministic calculation tool. Procedures never execute code.
+// Fixtures use synthetic inputs only. Procedures never execute code.
 pub(super) fn test_skill(manifest: &Value) -> Result<Value> {
     let Some(fixtures) = manifest.get("fixtures") else {
         return Ok(json!({"validation":"schema and tool allowlist","fixtures_run":0}));
@@ -146,21 +146,49 @@ pub(super) fn test_skill(manifest: &Value) -> Result<Value> {
             fixture.as_object().is_some_and(|o| o.len() == 3),
             "Invalid fixture"
         );
+        let tool = field(fixture, "tool", 100)?;
         ensure!(
-            fixture["tool"] == "math.calculate"
-                && manifest["required_tools"]
-                    .as_array()
-                    .is_some_and(|a| a.iter().any(|v| v == "math.calculate")),
+            manifest["required_tools"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|v| v == tool)),
             "Fixture tool not permitted"
         );
-        let result = calculate(&fixture["args"])?;
-        ensure!(
-            result["value"]
-                .as_f64()
-                .zip(fixture["expected"].as_f64())
-                .is_some_and(|(a, b)| a == b),
-            "Skill fixture result mismatch"
-        );
+        if tool == "math.calculate" {
+            let result = calculate(&fixture["args"])?;
+            ensure!(
+                result["value"]
+                    .as_f64()
+                    .zip(fixture["expected"].as_f64())
+                    .is_some_and(|(a, b)| a == b),
+                "Skill fixture result mismatch"
+            );
+        } else if ["fs.read_text", "fs.stat", "fs.checksum"].contains(&tool) {
+            let text = fixture["args"]["text"]
+                .as_str()
+                .context("Synthetic fixture text required")?;
+            ensure!(text.len() <= MAX_TEXT, "Fixture exceeds limit");
+            let dir = tempfile::tempdir()?;
+            fs::write(dir.path().join("fixture.txt"), text)?;
+            let identity = root_identity(dir.path())?;
+            let mut file = open_scoped(dir.path(), "fixture.txt", false, &identity)?;
+            use std::io::Read;
+            let mut bytes = Vec::new();
+            file.by_ref()
+                .take((MAX_TEXT + 1) as u64)
+                .read_to_end(&mut bytes)?;
+            ensure!(bytes.len() <= MAX_TEXT, "Fixture exceeds limit");
+            let actual = match tool {
+                "fs.read_text" => json!(String::from_utf8(bytes)?),
+                "fs.stat" => json!(file.metadata()?.len()),
+                _ => json!(digest(&bytes)),
+            };
+            ensure!(
+                actual == fixture["expected"],
+                "Skill fixture result mismatch"
+            );
+        } else {
+            bail!("Tool has no isolated fixture adapter");
+        }
     }
     Ok(json!({"validation":"deterministic fixtures","fixtures_run":fixtures.len()}))
 }
@@ -279,4 +307,36 @@ mod tests {
         assert!(verify_criteria(&c, "Other", &obs).is_err());
         assert!(validate_criteria(&json!({"required_tools":["shell"]})).is_err());
     }
+}
+
+pub(super) fn mention_context(
+    s: &Store,
+    root: &PortableRoot,
+    agent: &str,
+    mentions: &Value,
+) -> Result<Value> {
+    let list = mentions.as_array().context("Mentions must be an array")?;
+    ensure!(list.len() <= 8, "Too many mentions");
+    let mut context = Vec::new();
+    for m in list {
+        ensure!(
+            m.as_object().is_some_and(|o| o.len() == 2),
+            "Invalid mention"
+        );
+        let id = field(m, "id", 100)?;
+        match field(m, "type", 20)? {
+            "artifact" => {
+                require_artifact(s, agent, id)?;
+                let (text, hash) = artifact_content(s, root, id)?;
+                context.push(json!({"type":"artifact","id":id,"sha256":hash,"text":text.chars().take(1500).collect::<String>()}));
+            }
+            "document" => {
+                let _:String=s.conn.query_row("SELECT document_id FROM asura_knowledge WHERE agent_id=?1 AND document_id=?2 AND revoked=0",params![agent,id],|r|r.get(0)).context("Document not granted")?;
+                let chunk:Option<String>=s.conn.query_row("SELECT content FROM chunks WHERE document_id=?1 ORDER BY chunk_index LIMIT 1",[id],|r|r.get(0)).optional()?;
+                context.push(json!({"type":"document","id":id,"text":chunk.unwrap_or_default().chars().take(1500).collect::<String>()}));
+            }
+            _ => bail!("Unknown mention type"),
+        }
+    }
+    Ok(json!(context))
 }
