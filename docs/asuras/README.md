@@ -28,6 +28,10 @@ The CLI uses the same local services. Replace the example IDs and path with your
 
 For additional operations use `asuras call OPERATION --data '{"key":"value"}'`. Examples include `knowledge.grant`, `skill.create`, `skill.test`, `skill.approve`, `routine.create`, `routine.enable`, `background`, `tools.list` and `export.request`. Inspect the operation implementation in [asuras.rs](../../crates/core/src/asuras.rs) and [effects.rs](../../crates/core/src/asuras/effects.rs) for current payloads. CLI `--help` lists commands.
 
+## Delegation limits
+
+A root run shares a limit of 24 tool calls, three child runs and 600 seconds of execution time after its first tool call. Calls include read preflight and retries. Duplicate active objectives and ancestor cycles are rejected. Cancelling a run also cancels its pending descendants. Run inspection shows child status and shared budget usage. Start a new run to retry after a budget is exhausted.
+
 ## Model selection
 
 Profiles can inherit the active model, pin an installed model or explicitly enable automatic selection. Automatic selection considers installed models that fit the current RAM and context budget and have a passing structured-output probe for the current host, runtime binary and requested backend. It prefers an eligible loaded model and otherwise ranks candidates using the local registry. The selected file is checksum-verified. It never downloads a model.

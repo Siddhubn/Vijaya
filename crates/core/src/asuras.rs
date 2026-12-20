@@ -17,6 +17,7 @@ use std::{
 };
 
 mod broker;
+mod budget;
 mod controls;
 mod custom_tools;
 mod diagnostics;
@@ -387,6 +388,9 @@ fn submit(s: &Store, v: &Value, parent: Option<&str>) -> Result<Value> {
     let run = id();
     let t = now();
     let tx = s.conn.unchecked_transaction()?;
+    if let Some(parent) = parent {
+        ensure_running(s, parent)?;
+    }
     tx.execute(
         "INSERT INTO asura_tasks VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
         params![
@@ -991,13 +995,12 @@ pub async fn dispatch(root: &PortableRoot, rt: &Runtime, op: &str, v: Value) -> 
         "revoke"=>{let rid=field(&v,"id",100)?;ensure!(v["confirm"]==true,"Confirmation required");s.conn.execute("UPDATE asura_resources SET revoked=1 WHERE id=?1",[rid])?;Ok(json!({"revoked":rid}))},
         "submit"=>submit(&s,&v,None),
         "runs"=>rows(&s,"SELECT r.*,t.agent_id,t.objective FROM asura_runs r JOIN asura_tasks t ON t.id=r.task_id ORDER BY r.created_at DESC LIMIT 100",&[]),
-        "run"=>{let run=field(&v,"id",100)?;let r=rows(&s,"SELECT r.*,t.agent_id,t.objective,t.mode,t.skill_id,t.resources_json,t.delegates_json,t.urls_json,t.documents_json FROM asura_runs r JOIN asura_tasks t ON t.id=r.task_id WHERE r.id=?1",&[&run])?;Ok(json!({"run":r[0],"events":rows(&s,"SELECT seq,kind,payload,created_at FROM asura_events WHERE run_id=?1 ORDER BY seq LIMIT 200",&[&run])?,"artifacts":rows(&s,"SELECT id,title,sha256,size FROM asura_artifacts WHERE run_id=?1",&[&run])?,"plan":rows(&s,"SELECT plan_json,digest FROM asura_plans WHERE run_id=?1",&[&run])?,"steps":rows(&s,"SELECT step_key,state,tool,observation_json FROM asura_steps WHERE run_id=?1",&[&run])?,"stages":rows(&s,"SELECT id,relative_path,content_hash FROM asura_stages WHERE run_id=?1",&[&run])?}))},
+        "run"=>{let run=field(&v,"id",100)?;let r=rows(&s,"SELECT r.*,t.agent_id,t.objective,t.mode,t.skill_id,t.resources_json,t.delegates_json,t.urls_json,t.documents_json FROM asura_runs r JOIN asura_tasks t ON t.id=r.task_id WHERE r.id=?1",&[&run])?;Ok(json!({"run":r[0],"budget":budget::inspect(&s,run)?,"children":rows(&s,"SELECT r.id,r.status,r.error,t.objective,t.agent_id FROM asura_runs r JOIN asura_tasks t ON t.id=r.task_id WHERE r.parent_id=?1 ORDER BY r.created_at",&[&run])?,"events":rows(&s,"SELECT seq,kind,payload,created_at FROM asura_events WHERE run_id=?1 ORDER BY seq LIMIT 200",&[&run])?,"artifacts":rows(&s,"SELECT id,title,sha256,size FROM asura_artifacts WHERE run_id=?1",&[&run])?,"plan":rows(&s,"SELECT plan_json,digest FROM asura_plans WHERE run_id=?1",&[&run])?,"steps":rows(&s,"SELECT step_key,state,tool,observation_json FROM asura_steps WHERE run_id=?1",&[&run])?,"stages":rows(&s,"SELECT id,relative_path,content_hash FROM asura_stages WHERE run_id=?1",&[&run])?}))},
         "pause"|"cancel"|"resume"|"start"=>{
             let run=field(&v,"id",100)?;
             let (from,to)=match op {"pause"=>("running","paused"),"cancel"=>("","cancelled"),"start"=>("planned","queued"),_=>("paused","queued")};
             if op=="cancel" {
-                let n=s.conn.execute("UPDATE asura_runs SET status='cancelled',updated_at=?1 WHERE id=?2 AND status IN ('queued','preparing','planning','running','paused','planned','blocked','interrupted','awaiting_clarification')",params![now(),run])?;
-                ensure!(n==1,"Run is terminal");event(&s,Some(run),None,"cancelled",json!({}))?;
+                budget::cancel_tree(&s,run)?;
             } else if op=="pause" {
                 let n=s.conn.execute("UPDATE asura_runs SET status='paused',updated_at=?1 WHERE id=?2 AND status IN ('preparing','planning','running')",params![now(),run])?;
                 ensure!(n==1,"Run cannot be paused");event(&s,Some(run),None,"paused",json!({}))?;
@@ -1163,7 +1166,7 @@ pub async fn dispatch(root: &PortableRoot, rt: &Runtime, op: &str, v: Value) -> 
             s.set_setting("asuras.background","false")?;
             s.set_setting("asuras.network","false")?;
             s.conn.execute("UPDATE asura_routines SET enabled=0",[])?;
-            s.conn.execute("UPDATE asura_runs SET status='cancelled',updated_at=?1 WHERE status IN ('queued','preparing','planning','running','paused','planned','awaiting_clarification')",[now()])?;
+            s.conn.execute("UPDATE asura_runs SET status='cancelled',updated_at=?1 WHERE status IN ('queued','preparing','planning','running','verifying','paused','planned','awaiting_clarification')",[now()])?;
             Ok(json!({"stopped":true,"background":false}))
         },
         "model.resolve"=>{let agent=field(&v,"agent_id",100)?;let (_,p)=profile(&s,agent)?;broker::resolve(root,&p,rt)},
@@ -1486,6 +1489,14 @@ mod tests {
         let format:String=s.conn.query_row("SELECT o.format FROM asura_task_outputs o JOIN asura_runs r ON r.task_id=o.task_id WHERE r.id=?1",[retry["run_id"].as_str().unwrap()],|r|r.get(0)).unwrap();
         assert_eq!(format, "csv");
         let parent=call(&root,&rt,"submit",json!({"agent_id":a,"objective":"Delegate review","artifacts":[art["id"]],"delegates":[b]})).await;
+        transition(
+            &s,
+            parent["run_id"].as_str().unwrap(),
+            "queued",
+            "running",
+            None,
+        )
+        .unwrap();
         let step:PlanStep=serde_json::from_value(json!({"key":"handoff","tool":"asura.delegate","args":{"agent_id":b,"objective":"Review artifact","resources":[],"artifacts":[art["id"]]},"depends_on":[]})).unwrap();
         let child = delegate(
             &s,
@@ -2200,7 +2211,7 @@ mod migration_and_policy_tests {
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 8);
+        assert_eq!(version, 9);
         let backups: Vec<_> = fs::read_dir(root.path.join("backups")).unwrap().collect();
         assert_eq!(backups.len(), 1);
         let backup = rusqlite::Connection::open(backups[0].as_ref().unwrap().path()).unwrap();
