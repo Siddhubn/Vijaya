@@ -163,6 +163,11 @@ pub fn export(root: &PortableRoot, destination: &Path, kind: ExportKind) -> Resu
                 .conn
                 .execute("VACUUM INTO ?1", [snapshot.to_string_lossy().as_ref()])?;
             add_file(&mut zip, &snapshot, "state/vijaya.sqlite3")?;
+            tree(
+                &mut zip,
+                &root.path,
+                &root.path.join("state/asura-artifacts"),
+            )?;
         }
         if matches!(kind, ExportKind::Full) {
             for dir in ["app", "runtime", "models", "third_party"] {
@@ -247,6 +252,7 @@ pub fn restore(archive: &Path, destination: &Path) -> Result<()> {
                     "third_party/",
                     "config/",
                     "knowledge/",
+                    "state/asura-artifacts/",
                 ]
                 .iter()
                 .any(|p| name.starts_with(p));

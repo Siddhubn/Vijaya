@@ -82,11 +82,20 @@ pub fn start(pid: u32) -> (oneshot::Sender<()>, tokio::task::JoinHandle<Peaks>) 
 }
 
 pub async fn run(root: &crate::PortableRoot, id: &str) -> anyhow::Result<serde_json::Value> {
+    let rt = crate::Runtime::new(root.clone());
+    let result = run_with(root, id, &rt).await;
+    let _ = rt.stop().await;
+    result
+}
+pub async fn run_with(
+    root: &crate::PortableRoot,
+    id: &str,
+    rt: &crate::Runtime,
+) -> anyhow::Result<serde_json::Value> {
     use serde_json::json;
     use std::time::Instant;
-    let rt = crate::Runtime::new(root.clone());
     let start = Instant::now();
-    rt.ensure(id).await?;
+    rt.warm(id).await?;
     let load = start.elapsed().as_secs_f64();
     let (stop, monitor) = self::start(
         rt.process_id()
@@ -129,6 +138,5 @@ pub async fn run(root: &crate::PortableRoot, id: &str) -> anyhow::Result<serde_j
             crate::store::now()
         ],
     )?;
-    rt.stop().await?;
     Ok(result)
 }

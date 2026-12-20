@@ -33,8 +33,29 @@ impl Store {
         let mut conn = Connection::open(path)?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=DELETE;")?;
+        let initial: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        let _migration_lock = if initial < 3 {
+            let file = std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .open(root.path.join("state/migration.lock"))?;
+            file.lock()?;
+            Some(file)
+        } else {
+            None
+        };
         let version: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        anyhow::ensure!(version <= 2, "Database was created by a newer version");
+        anyhow::ensure!(version <= 3, "Database was created by a newer version");
+        if (1..3).contains(&version) {
+            let backup = root
+                .path
+                .join("backups")
+                .join(format!("pre-asuras-{}.sqlite3", id()));
+            conn.execute("VACUUM INTO ?1", [backup.to_string_lossy().as_ref()])
+                .context("Could not create pre-migration database backup")?;
+        }
         if version == 0 {
             let tx = conn.transaction()?;
             tx.execute_batch(include_str!("../../../migrations/001_initial.sql"))?;
@@ -43,6 +64,11 @@ impl Store {
         if version < 2 {
             let tx = conn.transaction()?;
             tx.execute_batch(include_str!("../../../migrations/002_document_sources.sql"))?;
+            tx.commit()?;
+        }
+        if version < 3 {
+            let tx = conn.transaction()?;
+            tx.execute_batch(include_str!("../../../migrations/003_asuras.sql"))?;
             tx.commit()?;
         }
         Ok(Self { conn })

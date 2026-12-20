@@ -3,6 +3,7 @@ import {createRoot} from 'react-dom/client';
 import {invoke} from '@tauri-apps/api/core';
 import {listen} from '@tauri-apps/api/event';
 import './style.css';
+import Asuras from './Asuras';
 import packageInfo from '../package.json';
 const Markdown=lazy(()=>import('./Markdown'));
 
@@ -15,9 +16,9 @@ type Settings={rag:{embedding_model_id:string|null;chunk_chars:number;overlap_ch
 type Catalog={repository:string;filename:string;size_bytes:number;sha256:string;url:string;provider:string;license:string;capabilities:string[]};
 const call=<T,>(action:string,data:unknown={})=>invoke<T>('perform',{action,data});
 const gb=(n:number)=>(n/1024**3).toFixed(1)+' GB';
-const pages=['Overview','Chat','Models','Hardware','Knowledge','Conversations','Developer','Diagnostics','Settings'] as const;
+const pages=['Overview','Chat','Asuras','Models','Hardware','Knowledge','Conversations','Developer','Diagnostics','Settings'] as const;
 type Page=typeof pages[number];
-const icons:Record<Page,string>={Overview:'◫',Chat:'◌',Models:'▤',Hardware:'▧',Knowledge:'▥',Conversations:'≡',Developer:'⌘',Diagnostics:'⌁',Settings:'⚙'};
+const icons:Record<Page,string>={Overview:'◫',Chat:'◌',Asuras:'✧',Models:'▤',Hardware:'▧',Knowledge:'▥',Conversations:'≡',Developer:'⌘',Diagnostics:'⌁',Settings:'⚙'};
 function RenameControl({value,onSave}:{value:string;onSave:(name:string)=>void}){
  const [editing,setEditing]=useState(false),[name,setName]=useState(value);
  if(!editing)return <button onClick={()=>{setName(value);setEditing(true)}}>Rename</button>;
@@ -63,7 +64,7 @@ function App(){
    <nav>{pages.map(p=><button key={p} className={page===p?'selected':''} onClick={()=>navigate(p)}><span className="icon">{icons[p]}</span>{p}</button>)}</nav>
    <div className="sidefoot"><span className="dot"/> Local workspace <small>Vijaya {packageInfo.version}</small></div>
   </aside>
-  <main><header><div><div className="eyebrow">VIJAYA / WORKSPACE</div><h1>{page}</h1></div><span className="pill"><span className="dot"/> Local only</span></header>
+  <main><header><div><div className="eyebrow">VIJAYA / WORKSPACE</div><h1>{page}</h1></div><span className="pill"><span className="dot"/> Local inference</span></header>
    {!connected&&<div role="alert" className="alert">Portable storage disconnected. Reconnect the same drive to resume.</div>}{error&&<div role="alert" className="alert">{error}</div>}{notice&&<div role="status" className="notice">{notice}</div>}
    {busy&&<div role="status" className="loading">Working…</div>}
    {page==='Overview'&&<><section className="hero"><div className="eyebrow">YOUR PORTABLE AI WORKSPACE</div><h2>Intelligence, wherever you go.</h2><p>Run local models from your portable drive. Vijaya adapts to the hardware available on this computer.</p><div className="actions"><button className="primary" onClick={()=>navigate('Chat')}>Open chat →</button><button onClick={()=>navigate('Models')}>Manage models</button></div></section>
@@ -74,6 +75,7 @@ function App(){
     <section><h3>Recommendations</h3><div className="inline"><select value={taskType} onChange={e=>setTaskType(e.target.value)}>{['general','coding','vision','documents','fast'].map(t=><option key={t}>{t}</option>)}</select><button onClick={()=>void task(async()=>setRecommendations(await call<unknown[]>('recommend_task',{task:taskType})))}>Rank models</button></div><pre>{recommendations.length?JSON.stringify(recommendations,null,2):''}</pre></section>
     <section><h3>Official catalog</h3><p>Enable online catalog and downloads in Settings before browsing.</p><label>Replace installed model <select value={replaceId} onChange={e=>setReplaceId(e.target.value)}><option value="">No replacement</option>{dash?.models.map(m=><option key={m.id} value={m.id}>{m.name}</option>)}</select></label><button disabled={busy} onClick={()=>void task(async()=>setCatalog(await call<Catalog[]>('catalog')))}>Browse catalog</button>{catalog.map(f=><div className="item" key={f.url}><div><strong>{f.filename}</strong><small>{f.provider} · {f.repository} · {f.license} · {gb(f.size_bytes)}</small></div><button disabled={busy} onClick={()=>{if(confirm('Download '+f.filename+'?'))void task(async()=>{await call('download',f);await refresh()})}}>Download</button>{replaceId&&<button disabled={busy} onClick={()=>{if(confirm('Install and activate this replacement? The old model will be kept.'))void task(async()=>{await call('model_update',{id:replaceId,file:f,activate:true});setReplaceId('');await refresh();setNotice('Replacement installed.')})}}>Update model</button>}</div>)}</section></>}
    {page==='Hardware'&&<section><h3>Host capability profile</h3><p>Detected on this computer. Backend availability depends on the installed runtime.</p><div className="details">{[['Operating system',h?.os+' / '+h?.architecture],['CPU',h?.cpu.model],['Threads',h?.cpu.threads],['Memory',h&&gb(h.memory.total_bytes)],['Available memory',h&&gb(h.memory.available_bytes)],['GPUs',h?.gpus.map(g=>g.vendor+' '+g.model).join(', ')||'None detected'],['Capability tier',h?.tier],['Filesystem',h?.storage.filesystem],['Portable root',dash?.root]].map(([k,v])=><div key={String(k)}><span>{k}</span><strong>{v}</strong></div>)}</div></section>}
+   {page==='Asuras'&&<Asuras models={dash?.models||[]}/>}
    {page==='Chat'&&<section className="chat"><div className="item"><label>Model <select value={model} onChange={e=>setModel(e.target.value)}><option value="">Select a model</option>{dash?.models.map(m=><option key={m.id} value={m.id}>{m.name}</option>)}</select></label><button onClick={()=>{setCid(null);setMessages([])}} disabled={busy}>New chat</button></div>
     <div className="messages">{!messages.length&&<p>Choose a model and ask a question to begin.</p>}{messages.map((m,i)=><div className={'message '+m.role} key={i}><div className="eyebrow">{m.role}</div><div className="markdown"><Suspense fallback={<span>{m.content}</span>}><Markdown text={m.content}/></Suspense></div><button onClick={()=>void copyText(m.content)}>Copy</button></div>)}</div>
     <label>Attach PNG or JPEG for a configured vision model <input type="file" accept="image/png,image/jpeg" onChange={e=>{const f=e.target.files?.[0];if(!f)return;if(f.size>4_000_000){setError('Image exceeds 4 MB');return}const reader=new FileReader();reader.onload=()=>setImage(String(reader.result));reader.readAsDataURL(f)}}/></label>

@@ -33,6 +33,7 @@ async fn perform(
         let s=||Store::open(&root);
         let field=|k:&str|data[k].as_str().map(str::to_owned).ok_or_else(||anyhow::anyhow!("Missing {k}"));
         Ok(match action.as_str(){
+            "asuras"=>{let op=field("operation")?;vijaya_core::asuras::dispatch(&root,&runtime,&op,data["payload"].clone()).await?},
             "dashboard"=>{let store=s()?;json!({"hardware":hardware::scan(&root),"models":registry::list(&store)?,"conversations":store.conversations()?,"active":registry::active(&root)?,"runtime":runtime.status().await,"root":root.path})},
             "hardware"=>json!(hardware::scan(&root)),
             "models"=>json!(registry::list(&s()?)?),
@@ -41,7 +42,7 @@ async fn perform(
             "configure_vision"=>{vijaya_core::vision::configure(&root,&field("id")?,Path::new(&field("projector")?))?;json!({"ok":true})},
             "clear_vision"=>{let mut cfg=Config::load(&root.path)?;cfg.vision=Default::default();cfg.save(&root.path)?;json!({"ok":true})},
             "rename_model"=>{registry::rename(&root,&field("id")?,&field("name")?)?;json!({"ok":true})},
-            "benchmark"=>vijaya_core::benchmark::run(&root,&field("id")?).await?,
+            "benchmark"=>vijaya_core::benchmark::run_with(&root,&field("id")?,&runtime).await?,
             "search_conversations"=>json!(s()?.search_conversations(&field("query")?)?),
             "rename_conversation"=>{s()?.rename_conversation(&field("id")?,&field("title")?)?;json!({"ok":true})},
             "delete_all"=>json!({"deleted":s()?.delete_all_conversations(data["confirmed"]==true)?}),
@@ -135,6 +136,9 @@ fn main() {
     )));
     let connected = Arc::new(AtomicBool::new(true));
     let runtime = Arc::new(Runtime::new(root.clone()));
+    let background_root = root.clone();
+    let background_runtime = runtime.clone();
+    let background_connected = connected.clone();
     let monitor_root = root.clone();
     let monitor_runtime = runtime.clone();
     let monitor_connected = connected.clone();
@@ -148,6 +152,18 @@ fn main() {
         })
         .setup(move |app| {
             let handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    if background_connected.load(Ordering::SeqCst) {
+                        let _ = vijaya_core::asuras::background_once(
+                            &background_root,
+                            &background_runtime,
+                        )
+                        .await;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                }
+            });
             tauri::async_runtime::spawn(async move {
                 loop {
                     tokio::time::sleep(std::time::Duration::from_secs(2)).await;

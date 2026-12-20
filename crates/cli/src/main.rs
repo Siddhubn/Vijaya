@@ -19,6 +19,11 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Cmd {
+    /// Manage local Asuras.
+    Asuras {
+        #[command(subcommand)]
+        command: AsurasCmd,
+    },
     Status,
     Hardware,
     Doctor,
@@ -94,6 +99,81 @@ enum Cmd {
     Update {
         #[command(subcommand)]
         command: UpdateCmd,
+    },
+}
+#[derive(Subcommand)]
+enum AsurasCmd {
+    Status,
+    Enable,
+    Disable,
+    List,
+    Create {
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        brief: String,
+    },
+    Show {
+        id: String,
+    },
+    Grant {
+        agent_id: String,
+        path: PathBuf,
+    },
+    Run {
+        agent_id: String,
+        #[arg(long)]
+        goal: String,
+        #[arg(long = "resource")]
+        resources: Vec<String>,
+        #[arg(long = "delegate")]
+        delegates: Vec<String>,
+        #[arg(long, default_value = "live")]
+        mode: String,
+        #[arg(long)]
+        wait: bool,
+    },
+    Execute {
+        id: String,
+    },
+    Runs,
+    Inspect {
+        id: String,
+    },
+    Pause {
+        id: String,
+    },
+    Resume {
+        id: String,
+    },
+    Cancel {
+        id: String,
+    },
+    Approvals,
+    Approve {
+        id: String,
+        #[arg(long)]
+        digest: String,
+    },
+    Deny {
+        id: String,
+        #[arg(long)]
+        digest: String,
+    },
+    Memory {
+        agent_id: String,
+    },
+    Skills {
+        agent_id: String,
+    },
+    Routines,
+    Doctor,
+    StopAll,
+    /// Invoke an additional documented Asuras operation with a JSON payload.
+    Call {
+        operation: String,
+        #[arg(long, default_value = "{}")]
+        data: String,
     },
 }
 #[derive(Subcommand)]
@@ -184,6 +264,19 @@ fn confirm(yes: bool, description: &str) -> Result<()> {
     anyhow::ensure!(line.trim().eq_ignore_ascii_case("y"), "Cancelled");
     Ok(())
 }
+fn confirm_approval(root: &PortableRoot, id: &str, digest: &str) -> Result<()> {
+    let s = Store::open(root)?;
+    let action: String = s
+        .conn
+        .query_row(
+            "SELECT action_json FROM asura_approvals WHERE id=?1 AND digest=?2 AND state='pending'",
+            rusqlite::params![id, digest],
+            |r| r.get(0),
+        )
+        .context("Pending approval not found")?;
+    eprintln!("Action: {action}\nDigest: {digest}");
+    confirm(false, "Approve this exact action once?")
+}
 fn print(v: Value, compact: bool) -> Result<()> {
     if compact {
         println!("{}", serde_json::to_string(&v)?)
@@ -226,6 +319,92 @@ async fn run() -> Result<()> {
         Some(root.session_lock()?)
     };
     let out = match cli.command {
+        Cmd::Asuras { command } => {
+            use AsurasCmd::*;
+            let (op, payload): (String, Value) = match command {
+                Status => ("status".into(), json!({})),
+                Enable => ("enable".into(), json!({"enabled":true,"confirm":true})),
+                Disable => {
+                    confirm(false, "Disable Asuras?")?;
+                    ("enable".into(), json!({"enabled":false,"confirm":true}))
+                }
+                List => ("agents".into(), json!({})),
+                Create { name, brief } => ("create".into(), json!({"name":name,"brief":brief})),
+                Show { id } => ("agent".into(), json!({"id":id})),
+                Grant { agent_id, path } => {
+                    confirm(
+                        false,
+                        &format!("Grant read access to {} for {agent_id}?", path.display()),
+                    )?;
+                    (
+                        "grant".into(),
+                        json!({"agent_id":agent_id,"path":path,"confirm":true}),
+                    )
+                }
+                Run {
+                    agent_id,
+                    goal,
+                    resources,
+                    delegates,
+                    mode,
+                    wait,
+                } => {
+                    let rt = Runtime::new(root.clone());
+                    let job=vijaya_core::asuras::dispatch(&root,&rt,"submit",json!({"agent_id":agent_id,"objective":goal,"resources":resources,"delegates":delegates,"mode":mode})).await?;
+                    if wait {
+                        return print(
+                            vijaya_core::asuras::dispatch(
+                                &root,
+                                &rt,
+                                "execute",
+                                json!({"id":job["run_id"]}),
+                            )
+                            .await?,
+                            cli.json,
+                        );
+                    }
+                    return print(job, cli.json);
+                }
+                Execute { id } => ("execute".into(), json!({"id":id})),
+                Runs => ("runs".into(), json!({})),
+                Inspect { id } => ("run".into(), json!({"id":id})),
+                Pause { id } => ("pause".into(), json!({"id":id})),
+                Resume { id } => ("resume".into(), json!({"id":id})),
+                Cancel { id } => ("cancel".into(), json!({"id":id})),
+                Approvals => ("approvals".into(), json!({})),
+                Approve { id, digest } => {
+                    confirm_approval(&root, &id, &digest)?;
+                    (
+                        "approval.decide".into(),
+                        json!({"id":id,"digest":digest,"decision":"approve_once"}),
+                    )
+                }
+                Deny { id, digest } => (
+                    "approval.decide".into(),
+                    json!({"id":id,"digest":digest,"decision":"deny"}),
+                ),
+                Memory { agent_id } => ("memory.all".into(), json!({"agent_id":agent_id})),
+                Skills { agent_id } => ("skill.list".into(), json!({"agent_id":agent_id})),
+                Routines => ("routine.list".into(), json!({})),
+                Doctor => ("doctor".into(), json!({})),
+                StopAll => {
+                    confirm(false, "Stop all Asura work and disable routines?")?;
+                    ("stop-all".into(), json!({"confirm":true}))
+                }
+                Call { operation, data } => {
+                    let v: Value = serde_json::from_str(&data).context("Invalid JSON payload")?;
+                    if operation == "approval.decide" && v["decision"] == "approve_once" {
+                        confirm_approval(
+                            &root,
+                            v["id"].as_str().context("Missing ID")?,
+                            v["digest"].as_str().context("Missing digest")?,
+                        )?;
+                    }
+                    (operation, v)
+                }
+            };
+            vijaya_core::asuras::dispatch(&root, &Runtime::new(root.clone()), &op, payload).await?
+        }
         Cmd::Status => {
             json!({"product":"Vijaya","root":root.path,"active_model":registry::active(&root)?,"models":registry::list(&Store::open(&root)?)?.len()})
         }

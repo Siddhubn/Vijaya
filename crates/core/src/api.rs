@@ -8,10 +8,13 @@ use crate::{
 use anyhow::Result;
 use axum::{
     body::Body,
-    extract::{DefaultBodyLimit, Path, State},
+    extract::{DefaultBodyLimit, Path, Query, State},
     http::{HeaderMap, Request, StatusCode},
     middleware::{self, Next},
-    response::{IntoResponse, Response},
+    response::{
+        sse::{Event, KeepAlive, Sse},
+        IntoResponse, Response,
+    },
     routing::{get, post},
     Json, Router,
 };
@@ -47,10 +50,12 @@ async fn auth(State(app): State<App>, req: Request<Body>, next: Next) -> Respons
     // Reject browser cross-origin requests even when the local port is discoverable.
     let origin = headers.get("origin").and_then(|v| v.to_str().ok());
     if origin.is_some_and(|o| {
-        !o.starts_with("tauri://localhost")
-            && !o.starts_with("http://tauri.localhost")
-            && !o.starts_with("http://localhost:")
-            && !o.starts_with("http://127.0.0.1:")
+        let allowed = o == "tauri://localhost"
+            || o == "http://tauri.localhost"
+            || o == "https://tauri.localhost"
+            || (cfg!(debug_assertions)
+                && ["http://localhost:1420", "http://127.0.0.1:1420"].contains(&o));
+        !allowed
     }) {
         return StatusCode::FORBIDDEN.into_response();
     }
@@ -64,9 +69,162 @@ async fn auth(State(app): State<App>, req: Request<Body>, next: Next) -> Respons
     }
     next.run(req).await
 }
+async fn asura_call(a: App, op: &str, data: Value) -> ApiResult {
+    Ok(Json(
+        crate::asuras::dispatch(&a.root, &a.runtime, op, data)
+            .await
+            .map_err(fail)?,
+    ))
+}
+async fn asura_agent_threads(State(a): State<App>, Path(id): Path<String>) -> ApiResult {
+    asura_call(a, "threads", json!({"agent_id":id})).await
+}
+async fn asura_agent_thread_create(
+    State(a): State<App>,
+    Path(id): Path<String>,
+    Json(mut v): Json<Value>,
+) -> ApiResult {
+    if let Some(obj) = v.as_object_mut() {
+        obj.insert("agent_id".into(), json!(id));
+    }
+    asura_call(a, "threads.create", v).await
+}
+#[derive(Deserialize, Default)]
+struct EventCursor {
+    #[serde(default)]
+    after: i64,
+}
+async fn asura_run_events(
+    State(a): State<App>,
+    Path(id): Path<String>,
+    Query(cursor): Query<EventCursor>,
+) -> Response {
+    if let Err(e) = crate::asuras::run_events(&a.root, &id, cursor.after) {
+        return fail(e).into_response();
+    }
+    let stream = futures_util::stream::unfold(
+        (a.root, id, cursor.after),
+        |(root, id, mut after)| async move {
+            loop {
+                let batch = crate::asuras::run_events(&root, &id, after).ok()?;
+                if let Some(row) = batch.as_array().and_then(|rows| rows.first()) {
+                    after = row["seq"].as_i64()?;
+                    let event = Event::default()
+                        .id(after.to_string())
+                        .event(row["kind"].as_str().unwrap_or("event"))
+                        .data(row.to_string());
+                    return Some((Ok::<_, std::convert::Infallible>(event), (root, id, after)));
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            }
+        },
+    );
+    Sse::new(stream)
+        .keep_alive(KeepAlive::default())
+        .into_response()
+}
+macro_rules! asura_get {
+    ($op:literal) => {
+        |State(a): State<App>| async move { asura_call(a, $op, json!({})).await }
+    };
+}
+macro_rules! asura_post {
+    ($op:literal) => {
+        |State(a): State<App>, Json(v): Json<Value>| async move { asura_call(a, $op, v).await }
+    };
+}
+macro_rules! asura_id_get {($op:literal)=>{ |State(a):State<App>,Path(id):Path<String>| async move {asura_call(a,$op,json!({"id":id})).await} }}
+macro_rules! asura_id_post {
+    ($op:literal) => {
+        |State(a): State<App>, Path(id): Path<String>, body: Option<Json<Value>>| async move {
+            let mut v = body.map(|Json(v)| v).unwrap_or_else(|| json!({}));
+            if let Some(obj) = v.as_object_mut() {
+                obj.insert("id".into(), json!(id));
+            }
+            asura_call(a, $op, v).await
+        }
+    };
+}
+macro_rules! asura_query {($op:literal)=>{ |State(a):State<App>,Query(q):Query<std::collections::HashMap<String,String>>| async move {
+    asura_call(a,$op,json!(q)).await
+} }}
 pub fn router(app: App) -> Router {
     Router::new()
         .route("/health", get(health))
+        .route("/v2/asuras/{operation}", post(asuras_operation))
+        .route("/v2/asuras/capabilities", get(asura_get!("status")))
+        .route("/v2/asuras/tools", get(asura_get!("tools.list")))
+        .route(
+            "/v2/asuras/agents",
+            get(asura_get!("agents")).post(asura_post!("create")),
+        )
+        .route(
+            "/v2/asuras/agents/{id}",
+            get(asura_id_get!("agent"))
+                .patch(asura_id_post!("update"))
+                .delete(asura_id_post!("delete")),
+        )
+        .route(
+            "/v2/asuras/agents/{id}/archive",
+            post(asura_id_post!("archive")),
+        )
+        .route(
+            "/v2/asuras/agents/{id}/restore",
+            post(asura_id_post!("restore")),
+        )
+        .route(
+            "/v2/asuras/agents/{id}/primary",
+            post(asura_id_post!("primary")),
+        )
+        .route(
+            "/v2/asuras/agents/{id}/threads",
+            get(asura_agent_threads).post(asura_agent_thread_create),
+        )
+        .route(
+            "/v2/asuras/threads/{id}/messages",
+            post(asura_id_post!("thread.send")),
+        )
+        .route("/v2/asuras/tasks", post(asura_post!("submit")))
+        .route("/v2/asuras/runs", get(asura_get!("runs")))
+        .route("/v2/asuras/runs/{id}", get(asura_id_get!("run")))
+        .route("/v2/asuras/runs/{id}/events", get(asura_run_events))
+        .route(
+            "/v2/asuras/runs/{id}/execute",
+            post(asura_id_post!("execute")),
+        )
+        .route("/v2/asuras/runs/{id}/pause", post(asura_id_post!("pause")))
+        .route(
+            "/v2/asuras/runs/{id}/resume",
+            post(asura_id_post!("resume")),
+        )
+        .route(
+            "/v2/asuras/runs/{id}/cancel",
+            post(asura_id_post!("cancel")),
+        )
+        .route("/v2/asuras/runs/{id}/steer", post(asura_id_post!("steer")))
+        .route("/v2/asuras/runs/{id}/retry", post(asura_id_post!("retry")))
+        .route("/v2/asuras/approvals", get(asura_get!("approvals")))
+        .route(
+            "/v2/asuras/approvals/{id}/decision",
+            post(asura_id_post!("approval.decide")),
+        )
+        .route("/v2/asuras/artifacts", get(asura_get!("artifacts")))
+        .route("/v2/asuras/artifacts/{id}", get(asura_id_get!("artifact")))
+        .route(
+            "/v2/asuras/routines",
+            get(asura_get!("routine.list")).post(asura_post!("routine.create")),
+        )
+        .route(
+            "/v2/asuras/memory",
+            get(asura_query!("memory.all")).post(asura_post!("memory.add")),
+        )
+        .route(
+            "/v2/asuras/skills",
+            get(asura_query!("skill.list")).post(asura_post!("skill.create")),
+        )
+        .route("/v2/asuras/notifications", get(asura_get!("notifications")))
+        .route("/v2/asuras/doctor", get(asura_get!("doctor")))
+        .route("/v2/asuras/control/stop-all", post(asura_post!("stop-all")))
         .route("/v1/hardware", get(hw))
         .route("/v1/models", get(models))
         .route("/v1/models/{id}", get(model))
@@ -87,6 +245,17 @@ pub fn router(app: App) -> Router {
         .layer(DefaultBodyLimit::max(8 * 1024 * 1024))
         .layer(middleware::from_fn_with_state(app.clone(), auth))
         .with_state(app)
+}
+async fn asuras_operation(
+    State(a): State<App>,
+    Path(operation): Path<String>,
+    Json(data): Json<Value>,
+) -> ApiResult {
+    Ok(Json(
+        crate::asuras::dispatch(&a.root, &a.runtime, &operation, data)
+            .await
+            .map_err(fail)?,
+    ))
 }
 async fn health() -> Json<Value> {
     Json(json!({"status":"ok","version":env!("CARGO_PKG_VERSION"),"product":"Vijaya"}))
@@ -330,12 +499,17 @@ pub async fn serve(root: PortableRoot, port: Option<u16>) -> Result<()> {
     let listener =
         tokio::net::TcpListener::bind(("127.0.0.1", port.unwrap_or(cfg.api.port))).await?;
     let runtime = app.runtime.clone();
+    let background = tokio::spawn(crate::asuras::background_loop(
+        root.clone(),
+        runtime.clone(),
+    ));
     tracing::info!("Local API listening on {}", listener.local_addr()?);
     let result = axum::serve(listener, router(app))
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;
         })
         .await;
+    background.abort();
     runtime.stop().await?;
     let _ = std::fs::remove_file(token_path);
     drop(lock);

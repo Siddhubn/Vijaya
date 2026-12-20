@@ -6,7 +6,7 @@ use axum::{
     response::IntoResponse,
 };
 use bytes::Bytes;
-use http_body_util::Full;
+use http_body_util::{BodyExt, Full};
 use hyper_util::{
     client::legacy::{connect::HttpConnector, Client},
     rt::TokioExecutor,
@@ -34,11 +34,13 @@ struct Process {
     port: u16,
     token: String,
     config: RuntimeConfig,
+    _ownership: Option<std::fs::File>,
 }
 pub struct Runtime {
     pub root: PortableRoot,
     embedding: bool,
     process: Mutex<Option<Process>>,
+    generation: std::sync::Arc<Mutex<()>>,
     client: Client<HttpConnector, Full<Bytes>>,
 }
 impl Runtime {
@@ -47,6 +49,7 @@ impl Runtime {
             root,
             embedding: false,
             process: Mutex::new(None),
+            generation: std::sync::Arc::new(Mutex::new(())),
             client: Client::builder(TokioExecutor::new()).build_http(),
         }
     }
@@ -104,7 +107,15 @@ impl Runtime {
         *g = None;
         serde_json::json!({"state":"unloaded"})
     }
-    pub async fn ensure(&self, model_id: &str) -> Result<(u16, String)> {
+    pub fn binary_checksum(&self) -> Result<String> {
+        crate::registry::checksum(&self.binary()?)
+    }
+    pub async fn warm(&self, model_id: &str) -> Result<()> {
+        let _lease = self.generation.lock().await;
+        self.ensure(model_id).await?;
+        Ok(())
+    }
+    async fn ensure(&self, model_id: &str) -> Result<(u16, String)> {
         let mut g = self.process.lock().await;
         if let Some(p) = g.as_mut() {
             if p.model == model_id && p.child.try_wait()?.is_none() {
@@ -209,6 +220,20 @@ impl Runtime {
         if let Some(mut old) = g.take() {
             let _ = old.child.kill().await;
         }
+        // A loaded generation model is owned by one Vijaya process per drive.
+        // Embeddings have a separate, short-lived V1 runtime.
+        let ownership = if self.embedding {
+            None
+        } else {
+            let file = std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .open(self.root.path.join("state/inference.lock"))?;
+            file.try_lock().map_err(|_| anyhow::anyhow!("Another Vijaya process owns the local model. Stop its runtime or close it, then retry."))?;
+            Some(file)
+        };
         loop {
             let listener = TcpListener::bind("127.0.0.1:0").await?;
             let port = listener.local_addr()?.port();
@@ -279,6 +304,7 @@ impl Runtime {
                             port,
                             token: token.clone(),
                             config,
+                            _ownership: ownership,
                         });
                         return Ok((port, token));
                     }
@@ -301,6 +327,7 @@ impl Runtime {
         path: &str,
         mut payload: serde_json::Value,
     ) -> Result<Response<Body>> {
+        let lease = self.generation.clone().lock_owned().await;
         let (port, token) = self.ensure(model).await?;
         // llama-server uses its loaded model regardless of the public registry identifier.
         payload
@@ -324,7 +351,13 @@ impl Runtime {
         if let Some(ct) = content_type {
             out = out.header("content-type", ct);
         }
-        Ok(out.body(Body::new(r.into_body()))?)
+        use futures_util::StreamExt;
+        let stream = r.into_body().into_data_stream();
+        let guarded =
+            futures_util::stream::unfold((stream, lease), |(mut stream, lease)| async move {
+                stream.next().await.map(|item| (item, (stream, lease)))
+            });
+        Ok(out.body(Body::from_stream(guarded))?)
     }
 }
 pub fn error_response(e: anyhow::Error) -> axum::response::Response {

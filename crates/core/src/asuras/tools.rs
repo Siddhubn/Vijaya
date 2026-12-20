@@ -1,0 +1,209 @@
+//! Descriptions of the built-in tools. Execution still passes through the policy broker.
+use serde_json::{json, Value};
+
+pub const NAMES: &[&str] = &[
+    "fs.list",
+    "fs.read_text",
+    "fs.stage_edit",
+    "fs.search",
+    "csv.inspect",
+    "math.calculate",
+    "memory.propose",
+    "web.fetch",
+    "knowledge.query",
+    "asura.delegate",
+];
+
+fn object(properties: Value, required: &[&str]) -> Value {
+    json!({"type":"object","properties":properties,"required":required,"additionalProperties":false})
+}
+pub fn plan_schema(
+    resources: &[String],
+    delegates: &[String],
+    urls: &[String],
+    documents: &[String],
+) -> Value {
+    let string = json!({"type":"string"});
+    let choice = |values: &[String]| json!({"type":"string","enum":values});
+    let relative = json!({"anyOf":[string, object(
+        json!({"step":{"type":"string"},"index":{"type":"integer","minimum":0,"maximum":49}}),
+        &["step","index"]
+    )]});
+    let mut variants = Vec::new();
+    let mut add = |name: &str, args: Value| {
+        variants.push(object(
+            json!({"key":string,"tool":{"type":"string","enum":[name]},
+            "args":args,"depends_on":{"type":"array","items":string}}),
+            &["key", "tool", "args", "depends_on"],
+        ));
+    };
+    if !resources.is_empty() {
+        let rid = choice(resources);
+        for name in ["fs.list", "fs.read_text"] {
+            add(
+                name,
+                object(
+                    json!({"resource_id":rid,"relative":relative}),
+                    &["resource_id", "relative"],
+                ),
+            );
+        }
+        add(
+            "fs.stage_edit",
+            object(
+                json!({"resource_id":rid,"relative":relative,"instruction":string}),
+                &["resource_id", "relative", "instruction"],
+            ),
+        );
+        add(
+            "fs.search",
+            object(
+                json!({"resource_id":rid,"relative":string,"query":string}),
+                &["resource_id", "relative", "query"],
+            ),
+        );
+        add(
+            "csv.inspect",
+            object(
+                json!({"resource_id":rid,"relative":string}),
+                &["resource_id", "relative"],
+            ),
+        );
+    }
+    add(
+        "math.calculate",
+        object(
+            json!({"operation":{"type":"string","enum":["sum","mean","min","max"]},"values":{"type":"array","items":{"type":"number"}}}),
+            &["operation", "values"],
+        ),
+    );
+    add("memory.propose", object(json!({"body":string}), &["body"]));
+    if !urls.is_empty() {
+        add("web.fetch", object(json!({"url":choice(urls)}), &["url"]));
+    }
+    if !documents.is_empty() {
+        add(
+            "knowledge.query",
+            object(
+                json!({"document_id":choice(documents),"query":string}),
+                &["document_id", "query"],
+            ),
+        );
+    }
+    if !delegates.is_empty() {
+        add(
+            "asura.delegate",
+            object(
+                json!({"agent_id":choice(delegates),"objective":string,"resources":{"type":"array","items":if resources.is_empty(){string.clone()}else{choice(resources)}}}),
+                &["agent_id", "objective", "resources"],
+            ),
+        );
+    }
+    object(
+        json!({"steps":{"type":"array","items":{"anyOf":variants}}}),
+        &["steps"],
+    )
+}
+
+pub fn manifest() -> Value {
+    let definitions = [
+        (
+            "fs.list",
+            &["resource_id", "relative"][..],
+            "read",
+            "granted_directory",
+            "safe",
+            15,
+            false,
+        ),
+        (
+            "fs.read_text",
+            &["resource_id", "relative"][..],
+            "read",
+            "granted_directory",
+            "safe",
+            15,
+            false,
+        ),
+        (
+            "fs.stage_edit",
+            &["resource_id", "relative", "instruction"][..],
+            "stage",
+            "granted_directory",
+            "manual",
+            180,
+            false,
+        ),
+        (
+            "fs.search",
+            &["resource_id", "relative", "query"][..],
+            "read",
+            "granted_directory",
+            "safe",
+            30,
+            false,
+        ),
+        (
+            "csv.inspect",
+            &["resource_id", "relative"][..],
+            "read",
+            "granted_directory",
+            "safe",
+            15,
+            false,
+        ),
+        (
+            "math.calculate",
+            &["operation", "values"][..],
+            "compute",
+            "none",
+            "safe",
+            5,
+            false,
+        ),
+        (
+            "memory.propose",
+            &["body"][..],
+            "suggest",
+            "agent",
+            "manual",
+            5,
+            false,
+        ),
+        (
+            "web.fetch",
+            &["url"][..],
+            "network_read",
+            "approved_url",
+            "manual",
+            40,
+            true,
+        ),
+        (
+            "knowledge.query",
+            &["document_id", "query"][..],
+            "read",
+            "granted_document",
+            "safe",
+            15,
+            false,
+        ),
+        (
+            "asura.delegate",
+            &["agent_id", "objective", "resources"][..],
+            "delegate",
+            "approved_agent",
+            "manual",
+            600,
+            false,
+        ),
+    ];
+    json!(definitions
+        .iter()
+        .map(|(name, args, effect, scope, retry, timeout, online)| {
+            json!({"name":name,"version":1,"required_arguments":args,"effect":effect,
+            "scope":scope,"retry_class":retry,"timeout_seconds":timeout,
+            "requires_online_consent":online,"execution":"policy_broker"})
+        })
+        .collect::<Vec<_>>())
+}
