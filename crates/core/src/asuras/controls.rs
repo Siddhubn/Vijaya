@@ -298,6 +298,19 @@ pub(super) fn verify_criteria(c: &Value, report: &str, obs: &Value) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn skill_filesystem_fixtures_verify_expected_results() {
+        let manifest = json!({"required_tools":["fs.read_text","fs.stat","fs.checksum"],"fixtures":[
+            {"tool":"fs.read_text","args":{"text":"hello"},"expected":"hello"},
+            {"tool":"fs.stat","args":{"text":"hello"},"expected":5},
+            {"tool":"fs.checksum","args":{"text":"hello"},"expected":digest(b"hello")}
+        ]});
+        assert_eq!(test_skill(&manifest).unwrap()["fixtures_run"], 3);
+        let mut invalid = manifest;
+        invalid["fixtures"][0]["expected"] = json!("wrong");
+        assert!(test_skill(&invalid).is_err());
+    }
     #[test]
     fn criteria_require_observed_evidence() {
         let c = json!({"required_text":["Summary"],"required_tools":["fs.read_text"],"required_sha256":["a".repeat(64)]});
