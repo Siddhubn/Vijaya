@@ -1901,6 +1901,34 @@ mod execution_tests {
             .unwrap()
             .into()
     }
+    #[cfg(any(target_os = "linux", windows))]
+    #[tokio::test]
+    async fn failed_read_can_replan_once_without_effects() {
+        let (tmp, root, s) = setup();
+        let a = agent(&s, "Reader");
+        let dir = tmp.path().join("sources");
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("notes.txt"), "not a CSV table").unwrap();
+        let rid = grant(&s, &root, &json!({"agent_id":a,"path":dir,"confirm":true})).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let job = submit(
+            &s,
+            &json!({"agent_id":a,"objective":"Summarize notes","resources":[rid]}),
+            None,
+        )
+        .unwrap();
+        let first = json!({"steps":[{"key":"csv","tool":"csv.inspect","args":{"resource_id":rid,"relative":"notes.txt"},"depends_on":[]}]});
+        // A malformed CSV must have inconsistent columns to fail parsing.
+        fs::write(dir.join("notes.txt"), "a,b\nonly-one\n").unwrap();
+        let second = json!({"steps":[{"key":"read","tool":"fs.read_text","args":{"resource_id":rid,"relative":"notes.txt"},"depends_on":[]}]});
+        let m = model(&[&first.to_string(), &second.to_string(), "# Summary"]);
+        let result = execute_with(&root, &m, job["run_id"].as_str().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(result["status"], "succeeded");
+    }
     #[tokio::test]
     async fn clarification_waits_for_user_without_producing_artifact() {
         let (_tmp, root, s) = setup();

@@ -331,6 +331,11 @@ pub(super) fn validate_plan(
     Ok(())
 }
 pub(super) trait ModelProvider: Sync {
+    fn resource_sample(
+        &self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<u64>> + Send + '_>> {
+        Box::pin(async { None })
+    }
     fn probe_key(&self, _root: &PortableRoot, _model: &str) -> Result<Option<String>> {
         Ok(None)
     }
@@ -350,6 +355,30 @@ pub(super) trait ModelProvider: Sync {
     }
 }
 impl ModelProvider for Runtime {
+    fn resource_sample(
+        &self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<u64>> + Send + '_>> {
+        Box::pin(async move {
+            let pid = self.process_id().await?;
+            #[cfg(target_os = "linux")]
+            {
+                let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+                status.lines().find_map(|line| {
+                    line.strip_prefix("VmRSS:")?
+                        .split_whitespace()
+                        .next()?
+                        .parse::<u64>()
+                        .ok()?
+                        .checked_mul(1024)
+                })
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = pid;
+                None
+            }
+        })
+    }
     fn probe_key(&self, root: &PortableRoot, model: &str) -> Result<Option<String>> {
         let s = Store::open(root)?;
         let m = registry::get(&s, model)?;
@@ -400,9 +429,19 @@ async fn generate_run_format(
         None => rt.generate(model, messages),
     };
     tokio::pin!(future);
+    let mut sampler = tokio::time::interval(Duration::from_secs(2));
+    sampler.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut peak_rss: Option<u64> = None;
+    let mut samples = 0u64;
     let result = loop {
         tokio::select! {
             result=&mut future=>break result,
+            _=sampler.tick()=>{
+                if let Some(rss)=rt.resource_sample().await {
+                    peak_rss=Some(peak_rss.unwrap_or(0).max(rss));
+                    samples+=1;
+                }
+            }
             _=tokio::time::sleep(Duration::from_millis(300))=>{
                 let s=Store::open(root)?;
                 let status:String=s.conn.query_row("SELECT status FROM asura_runs WHERE id=?1",[run],|r|r.get(0))?;
@@ -419,6 +458,7 @@ async fn generate_run_format(
             "inference.completed",
             json!({
                 "elapsed_ms": started.elapsed().as_millis().min(u64::MAX as u128) as u64,
+                "peak_sampled_rss_bytes":peak_rss,"resource_samples":samples,
                 "structured": structured, "passed": result.is_ok()
             }),
         );
@@ -591,7 +631,7 @@ pub(super) async fn execute_with(
         }
         check_model(root,rt,run,&model).await?;
         let was_existing=existing.is_some();
-        let plan:Plan=if let Some(raw)=existing {serde_json::from_str(&raw)?}else{
+        let mut plan:Plan=if let Some(raw)=existing {serde_json::from_str(&raw)?}else{
             let entries = {
                 let s = Store::open(root)?;
                 let mut entries = Vec::new();
@@ -638,6 +678,35 @@ pub(super) async fn execute_with(
             }
             }
         };
+        // Recover once from a failed initial read before any effects or checkpoints.
+        // The replacement is restricted to read-only local tools.
+        let safe_read=|name:&str| ["fs.list","fs.read_text","fs.stat","fs.checksum","fs.search","csv.inspect","math.calculate","knowledge.query","artifact.read"].contains(&name);
+        if mode=="live" && !was_existing && plan.steps.iter().all(|step|safe_read(&step.tool)) {
+            if let Some(first)=plan.steps.first() {
+                let failure={
+                    let s=Store::open(root)?;
+                    match first.tool.as_str() {
+                        "fs.list"|"fs.read_text"|"fs.stat"|"fs.checksum" => tool(&s,root,&agent,&first.tool,&first.args,&resources).err(),
+                        "fs.search"=>search_files(&s,root,&agent,&first.args,&resources).err(),
+                        "csv.inspect"=>csv_inspect(&s,root,&agent,&first.args,&resources).err(),
+                        _=>None,
+                    }
+                };
+                if let Some(error)=failure {
+                    let messages=json!([
+                        {"role":"system","content":"Return a replacement JSON plan using only the listed authorized read-only tools. Do not invent paths or permissions. Ask for clarification if needed."},
+                        {"role":"user","content":json!({"objective":objective,"failed_plan":plan,"error":error.to_string().chars().take(300).collect::<String>(),"resources":resources,"documents":documents,"artifacts":artifacts}).to_string()}
+                    ]);
+                    let raw=generate_run_format(root,rt,run,&model,messages,Some(tools::plan_schema(&resources,&[],&[],&documents,&artifacts))).await?;
+                    let replacement:Plan=serde_json::from_str(raw.trim()).context("Invalid recovery plan")?;
+                    ensure!(replacement.steps.iter().all(|s|safe_read(&s.tool)||s.tool=="user.clarify"),"Recovery must remain read-only");
+                    let s=Store::open(root)?;
+                    validate_plan(&s,root,&agent,&replacement,&resources,&[],&[],&documents,&artifacts)?;
+                    event(&s,Some(run),Some(&agent),"planning.recovered",json!({"steps":replacement.steps.len()}))?;
+                    plan=replacement;
+                }
+            }
+        }
         {
             let s=Store::open(root)?;validate_plan(&s,root,&agent,&plan,&resources,&delegates,&urls,&documents,&artifacts)?;
             let raw=serde_json::to_string(&plan)?;
