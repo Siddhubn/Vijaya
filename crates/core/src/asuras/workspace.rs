@@ -205,6 +205,20 @@ pub(super) fn tool(
     let rel = field(args, "relative", 1024)?;
     let (dir, identity) = resource(s, root, agent, rid)?;
     match name {
+        "git.status" | "git.diff" | "git.log" => {
+            ensure!(
+                name == "git.log" || rel != ".",
+                "Select a specific file for Git status or diff"
+            );
+            if rel != "." {
+                let file = open_scoped(&dir, rel, false, &identity)?;
+                ensure!(file.metadata()?.is_file(), "Select a regular file");
+            }
+            let text = sandbox::git_read(&dir, &identity, name, rel)?;
+            Ok(
+                json!({"resource_id":rid,"relative":rel,"sha256":digest(text.as_bytes()),"text":text}),
+            )
+        }
         "fs.stat" | "fs.checksum" => {
             use std::io::Read;
             let mut file = open_scoped(&dir, rel, false, &identity)?;

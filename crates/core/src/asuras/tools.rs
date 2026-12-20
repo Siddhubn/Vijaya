@@ -6,6 +6,9 @@ pub const NAMES: &[&str] = &[
     "fs.read_text",
     "fs.stat",
     "fs.checksum",
+    "git.status",
+    "git.diff",
+    "git.log",
     "fs.stage_edit",
     "fs.search",
     "csv.inspect",
@@ -43,7 +46,15 @@ pub fn plan_schema(
     };
     if !resources.is_empty() {
         let rid = choice(resources);
-        for name in ["fs.list", "fs.read_text", "fs.stat", "fs.checksum"] {
+        for name in [
+            "fs.list",
+            "fs.read_text",
+            "fs.stat",
+            "fs.checksum",
+            "git.status",
+            "git.diff",
+            "git.log",
+        ] {
             add(
                 name,
                 object(
@@ -151,6 +162,33 @@ pub fn manifest() -> Value {
             "granted_directory",
             "safe",
             30,
+            false,
+        ),
+        (
+            "git.status",
+            &["resource_id", "relative"][..],
+            "read",
+            "granted_directory",
+            "safe",
+            20,
+            false,
+        ),
+        (
+            "git.diff",
+            &["resource_id", "relative"][..],
+            "read",
+            "granted_directory",
+            "safe",
+            20,
+            false,
+        ),
+        (
+            "git.log",
+            &["resource_id", "relative"][..],
+            "read",
+            "granted_directory",
+            "safe",
+            20,
             false,
         ),
         (
