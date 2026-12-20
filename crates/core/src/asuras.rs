@@ -1378,6 +1378,22 @@ mod tests {
         );
         let format:String=s.conn.query_row("SELECT o.format FROM asura_task_outputs o JOIN asura_runs r ON r.task_id=o.task_id WHERE r.id=?1",[retry["run_id"].as_str().unwrap()],|r|r.get(0)).unwrap();
         assert_eq!(format, "csv");
+        let parent=call(&root,&rt,"submit",json!({"agent_id":a,"objective":"Delegate review","artifacts":[art["id"]],"delegates":[b]})).await;
+        let step:PlanStep=serde_json::from_value(json!({"key":"handoff","tool":"asura.delegate","args":{"agent_id":b,"objective":"Review artifact","resources":[],"artifacts":[art["id"]]},"depends_on":[]})).unwrap();
+        let child = delegate(
+            &s,
+            &root,
+            parent["run_id"].as_str().unwrap(),
+            &a,
+            &step,
+            &[],
+            &[b.clone()],
+        )
+        .unwrap();
+        assert_eq!(
+            controls::task_artifacts(&s, &child).unwrap(),
+            vec![art["id"].as_str().unwrap().to_owned()]
+        );
         call(
             &root,
             &rt,

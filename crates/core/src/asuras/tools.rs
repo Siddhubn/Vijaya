@@ -101,13 +101,13 @@ pub fn plan_schema(
         );
     }
     if !delegates.is_empty() {
-        add(
-            "asura.delegate",
-            object(
-                json!({"agent_id":choice(delegates),"objective":string,"resources":{"type":"array","items":if resources.is_empty(){string.clone()}else{choice(resources)}}}),
-                &["agent_id", "objective", "resources"],
-            ),
-        );
+        let mut args = json!({"agent_id":choice(delegates),"objective":string,"resources":{"type":"array","items":if resources.is_empty(){string.clone()}else{choice(resources)}}});
+        let mut required = vec!["agent_id", "objective", "resources"];
+        if !artifacts.is_empty() {
+            args["artifacts"] = json!({"type":"array","items":choice(artifacts),"maxItems":16});
+            required.push("artifacts");
+        }
+        add("asura.delegate", object(args, &required));
     }
     object(
         json!({"steps":{"type":"array","items":{"anyOf":variants},"maxItems":8}}),
