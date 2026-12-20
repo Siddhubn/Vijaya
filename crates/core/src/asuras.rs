@@ -1146,7 +1146,10 @@ pub async fn dispatch(root: &PortableRoot, rt: &Runtime, op: &str, v: Value) -> 
             s.conn.execute("INSERT INTO asura_triggers VALUES (?1,?2,?3,'queued',?4)",params![rid,key,job["run_id"].as_str(),now()])?;
             Ok(job)
         },
-        "routine.list"=>rows(&s,"SELECT * FROM asura_routines WHERE deleted_at IS NULL ORDER BY created_at DESC LIMIT 100",&[]),
+        "routine.list"=>{if let Some(agent)=v["agent_id"].as_str().filter(|a|!a.is_empty()) {
+            profile(&s,agent)?;
+            rows(&s,"SELECT * FROM asura_routines WHERE agent_id=?1 AND deleted_at IS NULL ORDER BY created_at DESC LIMIT 100",&[&agent])
+        }else{rows(&s,"SELECT * FROM asura_routines WHERE deleted_at IS NULL ORDER BY created_at DESC LIMIT 100",&[])}},
         "routine.update"=>edit_routine(&s,&v,false),
         "routine.delete"=>edit_routine(&s,&v,true),
         "routine.enable"=>{let rid=field(&v,"id",100)?;ensure!(v["confirm"]==true,"Review routine first");let on=v["enabled"]==true;ensure!(s.conn.execute("UPDATE asura_routines SET enabled=?1,revision=revision+1 WHERE id=?2 AND deleted_at IS NULL",params![on,rid])?==1,"Routine not found");Ok(json!({"enabled":on}))},
@@ -1457,6 +1460,42 @@ mod tests {
         assert!(dispatch(&root, &rt, "audit.export", json!({"limit":501}))
             .await
             .is_err());
+    }
+    #[tokio::test]
+    async fn chat_mentions_expose_only_selected_scoped_metadata() {
+        let (_tmp, root, rt) = setup();
+        call(&root, &rt, "enable", json!({"enabled":true,"confirm":true})).await;
+        let a = agent(&root, &rt, "Owner").await;
+        let b = agent(&root, &rt, "Other").await;
+        let s = Store::open(&root).unwrap();
+        let skill = skill(
+            &s,
+            &json!({"agent_id":b,"name":"Private","body":"Private instructions"}),
+        )
+        .unwrap();
+        let routine = routine(
+            &s,
+            &json!({"agent_id":a,"name":"Daily","objective":"Review","kind":"interval"}),
+        )
+        .unwrap();
+        let mentions = json!([{"type":"agent","id":b},{"type":"routine","id":routine["id"]}]);
+        let result = controls::mention_context(&s, &root, &a, &mentions).unwrap();
+        assert_eq!(result[0]["type"], "agent");
+        assert_eq!(result[1]["type"], "routine");
+        assert!(controls::mention_context(
+            &s,
+            &root,
+            &a,
+            &json!([{"type":"skill","id":skill["id"]}])
+        )
+        .is_err());
+        assert!(controls::mention_context(
+            &s,
+            &root,
+            &b,
+            &json!([{"type":"routine","id":routine["id"]}])
+        )
+        .is_err());
     }
     #[tokio::test]
     async fn portable_workspaces_are_scoped_and_reconnectable() {
