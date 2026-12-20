@@ -853,6 +853,7 @@ pub(super) async fn execute_with(
         }
         {
             let s=Store::open(root)?;validate_plan(&s,root,&agent,&plan,&resources,&delegates,&urls,&documents,&artifacts)?;
+            if let Some(body)=skill.as_deref() { skill_review::plan(body,&plan)?; }
             let raw=serde_json::to_string(&plan)?;
             s.conn.execute("INSERT OR IGNORE INTO asura_plans VALUES (?1,?2,?3,?4)",params![run,raw,digest(raw.as_bytes()),now()])?;
             event(&s,Some(run),Some(&agent),"plan.validated",json!({"steps":plan.steps.len(),"digest":digest(raw.as_bytes())}))?;
@@ -974,6 +975,7 @@ pub(super) async fn execute_with(
                     ensure!(next.steps.iter().all(|s|local_read(&s.tool)||s.tool=="user.clarify"),"Recovery cannot perform effects");
                     let s=Store::open(root)?;ensure_running(&s,run)?;
                     validate_plan(&s,root,&agent,&next,&resources,&[],&[],&documents,&artifacts)?;
+                    if let Some(body)=skill.as_deref() { skill_review::plan(body,&next)?; }
                     let raw=serde_json::to_string(&next)?;
                     s.conn.execute("UPDATE asura_plans SET plan_json=?1,digest=?2,created_at=?3 WHERE run_id=?4",params![raw,digest(raw.as_bytes()),now(),run])?;
                     s.conn.execute("DELETE FROM asura_steps WHERE run_id=?1",[run])?;
