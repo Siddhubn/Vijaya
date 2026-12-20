@@ -211,3 +211,72 @@ pub(super) fn task_artifacts(s: &Store, run: &str) -> Result<Vec<String>> {
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(ids)
 }
+
+pub(super) fn validate_criteria(c: &Value) -> Result<()> {
+    let obj = c.as_object().context("Criteria must be an object")?;
+    for (key, value) in obj {
+        ensure!(
+            ["required_text", "required_tools", "required_sha256"].contains(&key.as_str()),
+            "Unknown criterion"
+        );
+        let arr = value.as_array().context("Criteria must be arrays")?;
+        ensure!(arr.len() <= 16, "Too many criteria");
+        for v in arr {
+            let t = v.as_str().context("Invalid criterion")?;
+            ensure!(!t.trim().is_empty() && t.len() <= 500, "Invalid criterion");
+            if key == "required_tools" {
+                ensure!(tools::NAMES.contains(&t), "Unknown tool");
+            }
+            if key == "required_sha256" {
+                ensure!(
+                    t.len() == 64 && t.bytes().all(|b| b.is_ascii_hexdigit()),
+                    "Invalid checksum"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+pub(super) fn task_criteria(s: &Store, run: &str) -> Result<Value> {
+    let raw:Option<String>=s.conn.query_row("SELECT c.criteria_json FROM asura_task_criteria c JOIN asura_runs r ON r.task_id=c.task_id WHERE r.id=?1",[run],|r|r.get(0)).optional()?;
+    Ok(serde_json::from_str(raw.as_deref().unwrap_or("{}"))?)
+}
+pub(super) fn verify_criteria(c: &Value, report: &str, obs: &Value) -> Result<()> {
+    validate_criteria(c)?;
+    for t in c["required_text"].as_array().into_iter().flatten() {
+        ensure!(
+            report.contains(t.as_str().unwrap_or("")),
+            "Required report text missing"
+        );
+    }
+    for t in c["required_tools"].as_array().into_iter().flatten() {
+        ensure!(
+            obs.as_array()
+                .is_some_and(|a| a.iter().any(|o| o["tool"] == *t)),
+            "Required tool observation missing"
+        );
+    }
+    for t in c["required_sha256"].as_array().into_iter().flatten() {
+        ensure!(
+            obs.as_array().is_some_and(|a| a
+                .iter()
+                .any(|o| o["result"]["sha256"] == *t || o["result"]["source_sha256"] == *t)),
+            "Required source checksum missing"
+        );
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn criteria_require_observed_evidence() {
+        let c = json!({"required_text":["Summary"],"required_tools":["fs.read_text"],"required_sha256":["a".repeat(64)]});
+        let obs = json!([{"tool":"fs.read_text","result":{"sha256":"a".repeat(64)}}]);
+        assert!(verify_criteria(&c, "Summary", &obs).is_ok());
+        assert!(verify_criteria(&c, "Summary", &json!([])).is_err());
+        assert!(verify_criteria(&c, "Other", &obs).is_err());
+        assert!(validate_criteria(&json!({"required_tools":["shell"]})).is_err());
+    }
+}

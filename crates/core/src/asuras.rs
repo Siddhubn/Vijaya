@@ -336,6 +336,8 @@ fn submit(s: &Store, v: &Value, parent: Option<&str>) -> Result<Value> {
             )
             .context("Select an approved skill for this agent")?;
     }
+    let criteria = v.get("criteria").cloned().unwrap_or_else(|| json!({}));
+    controls::validate_criteria(&criteria)?;
     let format = v["format"].as_str().unwrap_or("markdown");
     ensure!(
         ["markdown", "json", "csv", "diff"].contains(&format),
@@ -347,12 +349,15 @@ fn submit(s: &Store, v: &Value, parent: Option<&str>) -> Result<Value> {
         "Invalid task mode"
     );
     let hash = digest(&serde_json::to_vec(
-        &json!({"agent":agent,"objective":objective,"parent":parent,"resources":resources,"delegates":delegates,"urls":urls,"documents":documents,"skill":skill_id,"mode":mode,"format":format,"artifacts":artifacts}),
+        &json!({"agent":agent,"objective":objective,"parent":parent,"resources":resources,"delegates":delegates,"urls":urls,"documents":documents,"skill":skill_id,"mode":mode,"format":format,"artifacts":artifacts,"criteria":criteria}),
     )?);
     if let Some(k) = key {
         let old:Option<(String,String)>=s.conn.query_row("SELECT t.request_digest,r.id FROM asura_tasks t JOIN asura_runs r ON r.task_id=t.id WHERE t.request_key=?1 AND r.parent_id IS ?2 LIMIT 1",params![k,parent],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
         if let Some((h, run)) = old {
-            let legacy_matches = if format == "markdown" && artifacts.is_empty() {
+            let legacy_matches = if format == "markdown"
+                && artifacts.is_empty()
+                && criteria == json!({})
+            {
                 let legacy = digest(&serde_json::to_vec(
                     &json!({"agent":agent,"objective":objective,"parent":parent,"resources":resources,"delegates":delegates,"urls":urls,"documents":documents,"skill":skill_id,"mode":mode}),
                 )?);
@@ -392,6 +397,10 @@ fn submit(s: &Store, v: &Value, parent: Option<&str>) -> Result<Value> {
     tx.execute(
         "INSERT INTO asura_task_outputs VALUES (?1,?2)",
         params![task, format],
+    )?;
+    tx.execute(
+        "INSERT INTO asura_task_criteria VALUES (?1,?2)",
+        params![task, criteria.to_string()],
     )?;
     for aid in &artifacts {
         tx.execute(
@@ -981,7 +990,7 @@ pub async fn dispatch(root: &PortableRoot, rt: &Runtime, op: &str, v: Value) -> 
             if urls.as_array().is_some_and(|a|!a.is_empty()){ensure!(v["web_confirm"]==true,"Confirm online URLs for revised task");}
             let job=submit(&s,&json!({"agent_id":agent,"objective":objective,"resources":serde_json::from_str::<Value>(&res)?,
                 "delegates":serde_json::from_str::<Value>(&del)?,"urls":urls,"web_confirm":v["web_confirm"],
-                "documents":serde_json::from_str::<Value>(&docs)?,"skill_id":skill,"mode":mode,"format":format,"artifacts":controls::task_artifacts(&s,run)?}),None)?;
+                "documents":serde_json::from_str::<Value>(&docs)?,"skill_id":skill,"mode":mode,"format":format,"artifacts":controls::task_artifacts(&s,run)?,"criteria":controls::task_criteria(&s,run)?}),None)?;
             let changed=s.conn.execute("UPDATE asura_runs SET status='cancelled',updated_at=?1 WHERE id=?2 AND updated_at=?3 AND status=?4",params![now(),run,expected,status])?;
             let new_run=job["run_id"].as_str().context("Missing run")?;
             if changed!=1 {s.conn.execute("UPDATE asura_runs SET status='cancelled',error='Steering conflict' WHERE id=?1",[new_run])?;bail!("Run changed");}
@@ -998,7 +1007,7 @@ pub async fn dispatch(root: &PortableRoot, rt: &Runtime, op: &str, v: Value) -> 
             let urls:Value=serde_json::from_str(&urls)?;
             if urls.as_array().is_some_and(|a|!a.is_empty()){ensure!(v["web_confirm"]==true,"Confirm online URLs before retry");}
             let job=submit(&s,&json!({"agent_id":agent,"objective":obj,"resources":serde_json::from_str::<Value>(&res)?,
-                "delegates":serde_json::from_str::<Value>(&del)?,"urls":urls,"web_confirm":v["web_confirm"],"documents":serde_json::from_str::<Value>(&docs)?,"skill_id":skill,"mode":mode,"format":format,"artifacts":controls::task_artifacts(&s,run)?}),None)?;
+                "delegates":serde_json::from_str::<Value>(&del)?,"urls":urls,"web_confirm":v["web_confirm"],"documents":serde_json::from_str::<Value>(&docs)?,"skill_id":skill,"mode":mode,"format":format,"artifacts":controls::task_artifacts(&s,run)?,"criteria":controls::task_criteria(&s,run)?}),None)?;
             s.conn.execute("UPDATE asura_runs SET retry_of=?1 WHERE id=?2",params![run,job["run_id"].as_str()])?;
             Ok(job)
         },
@@ -2070,7 +2079,7 @@ mod migration_and_policy_tests {
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 5);
+        assert_eq!(version, 6);
         let backups: Vec<_> = fs::read_dir(root.path.join("backups")).unwrap().collect();
         assert_eq!(backups.len(), 1);
         let backup = rusqlite::Connection::open(backups[0].as_ref().unwrap().path()).unwrap();
