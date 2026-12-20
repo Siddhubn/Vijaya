@@ -30,6 +30,7 @@ use effects::*;
 pub use engine::execute;
 use engine::*;
 use workspace::*;
+mod notifications;
 mod sandbox;
 mod schedule;
 mod skill_review;
@@ -1158,6 +1159,7 @@ pub async fn dispatch(root: &PortableRoot, rt: &Runtime, op: &str, v: Value) -> 
         "routine.history"=>{let rid=field(&v,"id",100)?;rows(&s,"SELECT * FROM asura_triggers WHERE routine_id=?1 ORDER BY created_at DESC LIMIT 100",&[&rid])},
         "network"=>{ensure!(v["confirm"]==true,"Confirm network setting");s.set_setting("asuras.network",if v["enabled"]==true{"true"}else{"false"})?;Ok(json!({"enabled":v["enabled"]==true}))},
         "background"=>{ensure!(v["confirm"]==true,"Confirm background operation");s.set_setting("asuras.background",if v["enabled"]==true{"true"}else{"false"})?;Ok(json!({"enabled":v["enabled"]==true}))},
+        "notification.quiet"|"notification.quiet.set"=>notifications::dispatch(&s,&v,op),
         "notifications"=>rows(&s,"SELECT * FROM asura_notifications ORDER BY created_at DESC LIMIT 100",&[]),
         "notification.read"=>{s.conn.execute("UPDATE asura_notifications SET seen=1 WHERE id=?1",[field(&v,"id",100)?])?;Ok(json!({"ok":true}))},
         "artifact.revisions"|"artifact.revise"|"artifact.compare"=>artifacts::dispatch(&s,root,&v,op),

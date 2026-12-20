@@ -59,12 +59,13 @@ function App(){
  async function regenerate(){if(!cid||busy)return;const old=messages;setMessages(m=>m.slice(0,-1));await task(async()=>{try{await call('regenerate',{model,conversation_id:cid,knowledge,developer_context:devContext||undefined})}catch(e){setMessages(old);throw e}})}
  const h=dash?.hardware;
  return <div className="shell">
+  <a className="skip-link" href="#workspace-main">Skip to workspace</a>
   <aside><div className="brand"><div className="mark">V</div><div><strong>Vijaya</strong><small>PORTABLE LOCAL AI</small></div></div>
    <div className="navlabel">WORKSPACE</div>
-   <nav>{pages.map(p=><button key={p} className={page===p?'selected':''} onClick={()=>navigate(p)}><span className="icon">{icons[p]}</span>{p}</button>)}</nav>
+   <nav aria-label="Workspace navigation">{pages.map(p=><button key={p} aria-current={page===p?'page':undefined} className={page===p?'selected':''} onClick={()=>navigate(p)}><span className="icon" aria-hidden="true">{icons[p]}</span>{p}</button>)}</nav>
    <div className="sidefoot"><span className="dot"/> Local workspace <small>Vijaya {packageInfo.version}</small></div>
   </aside>
-  <main><header><div><div className="eyebrow">VIJAYA / WORKSPACE</div><h1>{page}</h1></div><span className="pill"><span className="dot"/> Local inference</span></header>
+  <main id="workspace-main" tabIndex={-1}><header><div><div className="eyebrow">VIJAYA / WORKSPACE</div><h1>{page}</h1></div><span className="pill"><span className="dot"/> Local inference</span></header>
    {!connected&&<div role="alert" className="alert">Portable storage disconnected. Reconnect the same drive to resume.</div>}{error&&<div role="alert" className="alert">{error}</div>}{notice&&<div role="status" className="notice">{notice}</div>}
    {busy&&<div role="status" className="loading">Working…</div>}
    {page==='Overview'&&<><section className="hero"><div className="eyebrow">YOUR PORTABLE AI WORKSPACE</div><h2>Intelligence, wherever you go.</h2><p>Run local models from your portable drive. Vijaya adapts to the hardware available on this computer.</p><div className="actions"><button className="primary" onClick={()=>navigate('Chat')}>Open chat →</button><button onClick={()=>navigate('Models')}>Manage models</button></div></section>

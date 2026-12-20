@@ -40,6 +40,7 @@ export default function Asuras({models}:{models:{id:string;name:string}[]}){
  const [schedule,setSchedule]=useState('0 18 * * 1-5'),[zone,setZone]=useState('UTC');
  const [routineSkill,setRoutineSkill]=useState(''),[routineLimit,setRoutineLimit]=useState(10),[routineFormat,setRoutineFormat]=useState('markdown');
  const [editingRoutine,setEditingRoutine]=useState<Row|null>(null),[routineResource,setRoutineResource]=useState('');
+ const [quiet,setQuiet]=useState<Row|null>(null),[attention,setAttention]=useState(0);
  const [suggestions,setSuggestions]=useState<Row[]|null>(null),[suggestionsMuted,setSuggestionsMuted]=useState(false);
  const [history,setHistory]=useState<Row[]>([]),[artifactDraft,setArtifactDraft]=useState<string|null>(null),[artifactDiff,setArtifactDiff]=useState('');
  const [exportPath,setExportPath]=useState(''),[exportId,setExportId]=useState(''),[running,setRunning]=useState('');
@@ -53,6 +54,11 @@ export default function Asuras({models}:{models:{id:string;name:string}[]}){
   if(t==='Audit')setAudit(await api('audit.export',{after:0}));
  }
  useEffect(()=>{void guard(refresh)},[]);
+ useEffect(()=>{if(!status.enabled)return;let live=true;
+  const poll=async()=>{try{const q=await api('notification.quiet');if(live){setAttention(q.attention_count);setQuiet((old:Row|null)=>old||q.settings)}}catch{}};
+  void poll();const timer=window.setInterval(()=>void poll(),30000);
+  return ()=>{live=false;window.clearInterval(timer)};
+ },[status.enabled]);
  useEffect(()=>{if(status.enabled&&selected)void guard(async()=>{await loadAgent(selected);await loadTab(tab,selected)})},[selected,status.enabled]);
  useEffect(()=>{if(status.enabled)void guard(()=>loadTab(tab))},[tab]);
  async function mutate(op:string,p:Row){await api(op,p);await refresh();if(selected)await loadAgent(selected);await loadTab(tab);setNotice('Saved.')}
@@ -66,7 +72,7 @@ export default function Asuras({models}:{models:{id:string;name:string}[]}){
   <p>Persistent local teammates using your installed Vijaya models.</p>
   {error&&<div role="alert" className="alert">{error}</div>}{notice&&<div role="status" className="notice">{notice}</div>}
   {!status.enabled?<section><h3>Enable Asuras</h3><p>Asuras is optional. Tasks stay local. Review capabilities before granting access to a directory.</p><button className="primary" disabled={busy} onClick={()=>void guard(async()=>{await api('enable',{enabled:true,confirm:true});await refresh()})}>Enable Asuras</button></section>:<>
-  <div className="actions" aria-label="Asuras sections">{['Agents','Desk','Runs','Approvals','Artifacts','Memory','Skills','Tools','Routines','Inbox','Audit'].map(t=><button key={t} className={tab===t?'selected':''} aria-pressed={tab===t} onClick={()=>setTab(t)}>{t}</button>)}</div>
+  <div className="actions" aria-label="Asuras sections">{['Agents','Desk','Runs','Approvals','Artifacts','Memory','Skills','Tools','Routines','Inbox','Audit'].map(t=><button key={t} className={tab===t?'selected':''} aria-pressed={tab===t} onClick={()=>setTab(t)}>{t}{t==='Inbox'&&attention>0?' ('+attention+')':''}</button>)}</div>
   <section><div className="inline"><label>Active agent <select value={selected} onChange={e=>{setSelected(e.target.value);setEditing(false)}}><option value="">Select agent</option>{agents.map(a=><option key={a.id} value={a.id}>{a.name} · {a.status}{a.is_primary?' · Primary':''}</option>)}</select></label><button onClick={()=>void guard(async()=>{await refresh();await loadAgent(selected);await loadTab(tab)})}>Refresh</button></div></section>
   {tab==='Agents'&&<>
    <section><h3>{editing?'Edit profile':'Create an Asura'}</h3>
@@ -221,7 +227,11 @@ export default function Asuras({models}:{models:{id:string;name:string}[]}){
   {tab==='Approvals'&&<section><h3>Action approvals</h3>{items.map(a=><div className="item" key={a.id}><div><strong>{a.state}</strong><pre>{a.action_json}</pre><small>Expires {a.expires_at}</small></div><div className="actions">
     {a.state==='pending'&&['approve_once','deny'].map(decision=><button key={decision} onClick={()=>{if(confirm(decision==='approve_once'?'Approve this exact action once?':'Deny this action?'))void guard(()=>mutate('approval.decide',{id:a.id,digest:a.digest,decision}))}}>{decision==='approve_once'?'Approve once':'Deny'}</button>)}
     {a.state==='approved'&&<button onClick={()=>{if(confirm('Execute this approved action once?'))void guard(()=>mutate(JSON.parse(a.action_json).kind==='fs.apply'?'approval.execute':JSON.parse(a.action_json).kind==='test.run'?'test.execute':'export.execute',{id:a.id,digest:a.digest}))}}>Execute approved action</button>}</div></div>)}</section>}
-  {tab==='Inbox'&&<section><h3>Local notifications</h3>{items.map(n=><div className="item" key={n.id}><div>{n.body}<small>{n.created_at}</small></div>{!n.seen&&<button onClick={()=>void guard(()=>mutate('notification.read',{id:n.id}))}>Mark read</button>}</div>)}</section>}
+  {tab==='Inbox'&&<section><h3>Local notifications</h3>
+   {quiet&&<div><label className="check"><input type="checkbox" checked={!!quiet.enabled} onChange={e=>setQuiet({...quiet,enabled:e.target.checked})}/> Suppress inbox attention during quiet hours</label>
+    <div className="inline"><label>Start<input type="time" value={quiet.start} onChange={e=>setQuiet({...quiet,start:e.target.value})}/></label><label>End<input type="time" value={quiet.end} onChange={e=>setQuiet({...quiet,end:e.target.value})}/></label><label>Time zone<input value={quiet.timezone} onChange={e=>setQuiet({...quiet,timezone:e.target.value})}/></label></div>
+    <button onClick={()=>{if(confirm('Save quiet hours?'))void guard(async()=>{await api('notification.quiet.set',{...quiet,confirm:true});const q=await api('notification.quiet');setQuiet(q.settings);setAttention(q.attention_count);setNotice('Quiet hours saved.')})}}>Save quiet hours</button>
+    <p>Notifications remain available in the inbox during quiet hours.</p></div>}{items.map(n=><div className="item" key={n.id}><div>{n.body}<small>{n.created_at}</small></div>{!n.seen&&<button onClick={()=>void guard(()=>mutate('notification.read',{id:n.id}))}>Mark read</button>}</div>)}</section>}
   <section><button onClick={()=>{if(confirm('Disable Asuras and stop background admission?'))void guard(async()=>{await api('stop-all',{confirm:true});await api('enable',{enabled:false,confirm:true});await refresh()})}}>Disable Asuras</button></section>
   </>}
  </div>;
