@@ -27,6 +27,8 @@ export default function Asuras({models}:{models:{id:string;name:string}[]}){
  const [threads,setThreads]=useState<Row[]>([]),[items,setItems]=useState<Row[]>([]),[detail,setDetail]=useState<any>(null);
  const [body,setBody]=useState(''),[source,setSource]=useState('User reviewed'),[itemName,setItemName]=useState(''),[kind,setKind]=useState('interval'),[seconds,setSeconds]=useState(3600);
  const [availableArtifacts,setAvailableArtifacts]=useState<Row[]>([]),[taskArtifacts,setTaskArtifacts]=useState<string[]>([]);
+ const [customTools,setCustomTools]=useState<Row[]>([]),[taskTools,setTaskTools]=useState<string[]>([]);
+ const [toolName,setToolName]=useState(''),[toolBase,setToolBase]=useState('fs.stat'),[toolDescription,setToolDescription]=useState(''),[toolFixture,setToolFixture]=useState('{"args":{"text":"hello"},"expected":5}');
  const [expiry,setExpiry]=useState('');
  const [criteria,setCriteria]=useState('');
  const [format,setFormat]=useState('markdown'),[shared,setShared]=useState<Row[]>([]),[audit,setAudit]=useState<Row|null>(null);
@@ -39,7 +41,7 @@ export default function Asuras({models}:{models:{id:string;name:string}[]}){
  const [exportPath,setExportPath]=useState(''),[exportId,setExportId]=useState(''),[running,setRunning]=useState('');
  async function guard(fn:()=>Promise<void>){setError('');setNotice('');setBusy(true);try{await fn()}catch(e){setError(String(e))}finally{setBusy(false)}}
  async function refresh(){const st=await api('status');setStatus(st);if(st.enabled){const a=await api('agents');setAgents(a);if(!selected&&a.length)setSelected(a.find((x:Row)=>x.is_primary&&x.status==='active')?.id||a[0].id)}}
- async function loadAgent(id:string){if(!id){setDetails(null);return}const a=await api('agent',{id});setDetails(a);setResources(a.status==='active'?await api('resources',{agent_id:id}):[]);setThreads(a.status==='active'?await api('threads',{agent_id:id}):[]);setSkills(a.status==='active'?await api('skill.list',{agent_id:id}):[]);setAvailableArtifacts(a.status==='active'?await api('artifact.available',{agent_id:id}):[]);setChatDocs(a.status==='active'?await api('knowledge.available',{agent_id:id}):[]);setMentions([]);setTaskArtifacts([]);setSkillId('');setDelegates([]);setDocIds([]);if(a.status==='active')setDocuments(await api('knowledge.documents'));setChosen([]);setCid('');setChat([]);setReply('')}
+ async function loadAgent(id:string){if(!id){setDetails(null);return}const a=await api('agent',{id});setDetails(a);setResources(a.status==='active'?await api('resources',{agent_id:id}):[]);setThreads(a.status==='active'?await api('threads',{agent_id:id}):[]);setSkills(a.status==='active'?await api('skill.list',{agent_id:id}):[]);setCustomTools(a.status==='active'?await api('custom-tool.list',{agent_id:id}):[]);setTaskTools([]);setAvailableArtifacts(a.status==='active'?await api('artifact.available',{agent_id:id}):[]);setChatDocs(a.status==='active'?await api('knowledge.available',{agent_id:id}):[]);setMentions([]);setTaskArtifacts([]);setSkillId('');setDelegates([]);setDocIds([]);if(a.status==='active')setDocuments(await api('knowledge.documents'));setChosen([]);setCid('');setChat([]);setReply('')}
  async function loadTab(t:string,id=selected){setDetail(null);setItems([]);if(!status.enabled)return;
   const ops:Record<string,string>={'Runs':'runs','Approvals':'approvals','Artifacts':'artifacts','Routines':'routine.list','Memory':'memory.all','Skills':'skill.list','Inbox':'notifications'};
   if(ops[t]&&(!['Memory','Skills'].includes(t)||id))setItems(await api(ops[t],{agent_id:id}));
@@ -60,7 +62,7 @@ export default function Asuras({models}:{models:{id:string;name:string}[]}){
   <p>Persistent local teammates using your installed Vijaya models.</p>
   {error&&<div role="alert" className="alert">{error}</div>}{notice&&<div role="status" className="notice">{notice}</div>}
   {!status.enabled?<section><h3>Enable Asuras</h3><p>Asuras is optional. Tasks stay local. Review capabilities before granting access to a directory.</p><button className="primary" disabled={busy} onClick={()=>void guard(async()=>{await api('enable',{enabled:true,confirm:true});await refresh()})}>Enable Asuras</button></section>:<>
-  <div className="actions" aria-label="Asuras sections">{['Agents','Desk','Runs','Approvals','Artifacts','Memory','Skills','Routines','Inbox','Audit'].map(t=><button key={t} className={tab===t?'selected':''} aria-pressed={tab===t} onClick={()=>setTab(t)}>{t}</button>)}</div>
+  <div className="actions" aria-label="Asuras sections">{['Agents','Desk','Runs','Approvals','Artifacts','Memory','Skills','Tools','Routines','Inbox','Audit'].map(t=><button key={t} className={tab===t?'selected':''} aria-pressed={tab===t} onClick={()=>setTab(t)}>{t}</button>)}</div>
   <section><div className="inline"><label>Active agent <select value={selected} onChange={e=>{setSelected(e.target.value);setEditing(false)}}><option value="">Select agent</option>{agents.map(a=><option key={a.id} value={a.id}>{a.name} · {a.status}{a.is_primary?' · Primary':''}</option>)}</select></label><button onClick={()=>void guard(async()=>{await refresh();await loadAgent(selected);await loadTab(tab)})}>Refresh</button></div></section>
   {tab==='Agents'&&<>
    <section><h3>{editing?'Edit profile':'Create an Asura'}</h3>
@@ -97,13 +99,14 @@ export default function Asuras({models}:{models:{id:string;name:string}[]}){
    <section><h3>Assign a task</h3><p>Select the directory grants this task may read and the report format.</p>
     <textarea aria-label="Task objective" placeholder="Review the selected files and write a report…" value={objective} onChange={e=>setObjective(e.target.value)}/>
     <label>Mode<select value={mode} onChange={e=>setMode(e.target.value)}><option value="live">Execute</option><option value="plan">Plan only</option><option value="dry_run">Dry run</option></select></label>
+    {customTools.some(t=>t.status==='approved')&&<label>Reviewed custom tools<select multiple value={taskTools} onChange={e=>setTaskTools(Array.from(e.target.selectedOptions,o=>o.value))}>{customTools.filter(t=>t.status==='approved').map(t=><option key={t.id} value={t.id}>{t.name} · v{t.revision}</option>)}</select></label>}
     <label>Input artifacts<select multiple value={taskArtifacts} onChange={e=>setTaskArtifacts(Array.from(e.target.selectedOptions,o=>o.value))}>{availableArtifacts.map(a=><option key={a.id} value={a.id}>{a.title} · {a.id}</option>)}</select></label>
     <label>Acceptance criteria (optional JSON)<textarea placeholder='{"required_text":["Summary"],"required_tools":["fs.read_text"]}' value={criteria} onChange={e=>setCriteria(e.target.value)}/></label>
     <label>Report format<select value={format} onChange={e=>setFormat(e.target.value)}>{['markdown','json','csv','diff'].map(f=><option key={f}>{f}</option>)}</select></label>
     <label>Approved skill<select value={skillId} onChange={e=>setSkillId(e.target.value)}><option value="">None</option>{skills.filter(s=>s.status==='approved').map(s=><option key={s.id} value={s.id}>{s.name} v{s.revision}</option>)}</select></label>
     <label>Delegates<select multiple value={delegates} onChange={e=>setDelegates(Array.from(e.target.selectedOptions,o=>o.value))}>{agents.filter(a=>a.id!==selected&&a.status==='active').map(a=><option key={a.id} value={a.id}>{a.name}</option>)}</select></label>
     {status.network&&<label>Approved HTTPS URLs, one per line<textarea value={urls} onChange={e=>setUrls(e.target.value)}/></label>}
-    <button className="primary" disabled={busy||!objective.trim()} onClick={()=>void guard(async()=>{const links=status.network?urls.split(/\s+/).filter(Boolean):[];if(links.length&&!confirm('Allow fetching exactly these URLs?\n'+links.join('\n')))return;const r=await api('submit',{agent_id:selected,objective,resources:chosen,documents:docIds,delegates,skill_id:skillId||undefined,mode,format,criteria:criteria.trim()?JSON.parse(criteria):{},artifacts:taskArtifacts,urls:links,web_confirm:!!links.length,idempotency_key:crypto.randomUUID()});setObjective('');setTab('Runs');setNotice('Task queued: '+r.run_id)})}>Queue task</button>
+    <button className="primary" disabled={busy||!objective.trim()} onClick={()=>void guard(async()=>{const links=status.network?urls.split(/\s+/).filter(Boolean):[];if(links.length&&!confirm('Allow fetching exactly these URLs?\n'+links.join('\n')))return;const r=await api('submit',{agent_id:selected,objective,resources:chosen,documents:docIds,delegates,skill_id:skillId||undefined,mode,format,criteria:criteria.trim()?JSON.parse(criteria):{},artifacts:taskArtifacts,custom_tools:taskTools,urls:links,web_confirm:!!links.length,idempotency_key:crypto.randomUUID()});setObjective('');setTab('Runs');setNotice('Task queued: '+r.run_id)})}>Queue task</button>
    </section>
    <section><h3>Agent chat</h3><div className="inline"><select aria-label="Conversation" value={cid} onChange={e=>{const id=e.target.value;setCid(id);if(!id)setChat([]);else void guard(async()=>setChat(await api('thread',{agent_id:selected,conversation_id:id})))}}><option value="">New conversation</option>{threads.map(t=><option key={t.conversation_id} value={t.conversation_id}>{t.title}</option>)}</select></div>
     <div className="messages">{chat.map((m,i)=><div className={'message '+m.role} key={i}><div className="eyebrow">{m.role}</div><div style={{whiteSpace:'pre-wrap'}}>{m.content}</div>{m.id&&<button onClick={()=>setReply(m.id)}>Reply</button>}</div>)}</div>
@@ -150,6 +153,22 @@ export default function Asuras({models}:{models:{id:string;name:string}[]}){
    {shared.map(m=><div className="item" key={m.id}><div>{m.body}<small>{m.source}{m.expires_at?' · Expires '+m.expires_at:''}</small></div>
     <button onClick={()=>{if(confirm('Change access for this agent?'))void guard(()=>mutate(m.granted?'shared-memory.revoke':'shared-memory.grant',{id:m.id,agent_id:selected,confirm:true}))}}>{m.granted?'Revoke access':'Grant access'}</button>
     <button onClick={()=>{if(confirm('Remove this fact for all agents?'))void guard(()=>mutate('shared-memory.forget',{id:m.id,confirm:true}))}}>Forget</button></div>)}
+  </section>}
+  {tab==='Tools'&&selected&&<section><h3>Custom tools</h3>
+   <p>Define a reviewed tool using an existing read-only operation. Each revision needs a synthetic fixture and approval.</p>
+   <label>Name<input value={toolName} onChange={e=>setToolName(e.target.value)}/></label>
+   <label>Base operation<select value={toolBase} onChange={e=>setToolBase(e.target.value)}>{['fs.read_text','fs.stat','fs.checksum','math.calculate'].map(b=><option key={b}>{b}</option>)}</select></label>
+   <label>Description<textarea value={toolDescription} onChange={e=>setToolDescription(e.target.value)}/></label>
+   <label>Synthetic fixture JSON<textarea value={toolFixture} onChange={e=>setToolFixture(e.target.value)}/></label>
+   <button disabled={busy||!toolName.trim()||!toolDescription.trim()} onClick={()=>void guard(async()=>{
+     await api('custom-tool.create',{agent_id:selected,name:toolName,base_tool:toolBase,description:toolDescription,fixture:JSON.parse(toolFixture)});
+     setToolName('');setToolDescription('');await loadAgent(selected);setNotice('Tool draft created.')
+   })}>Create draft</button>
+   {customTools.map(t=><div className="item" key={t.id}><div><strong>{t.name} v{t.revision}</strong><small>{t.base_tool} · {t.status}</small><p>{t.description}</p></div>
+    {t.status==='draft'&&<button onClick={()=>void guard(async()=>{await api('custom-tool.test',{agent_id:selected,id:t.id});await loadAgent(selected);setNotice('Fixture passed.')})}>Test fixture</button>}
+    {t.status==='tested'&&<button onClick={()=>{if(confirm('Approve this read-only tool revision?'))void guard(async()=>{await api('custom-tool.approve',{agent_id:selected,id:t.id,confirm:true});await loadAgent(selected)})}}>Approve</button>}
+    {t.status==='approved'&&<button onClick={()=>{if(confirm('Revoke this tool revision?'))void guard(async()=>{await api('custom-tool.revoke',{agent_id:selected,id:t.id,confirm:true});await loadAgent(selected)})}}>Revoke</button>}
+   </div>)}
   </section>}
   {tab==='Skills'&&selected&&<section><h3>Procedures</h3><label>Name<input value={itemName} onChange={e=>setItemName(e.target.value)}/></label><label>Procedure<textarea value={body} onChange={e=>setBody(e.target.value)}/></label>
    <button disabled={!itemName||!body} onClick={()=>void guard(async()=>{await mutate('skill.create',{agent_id:selected,name:itemName,body});setBody('');setItemName('')})}>Create draft</button>
