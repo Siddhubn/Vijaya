@@ -331,6 +331,11 @@ pub(super) fn validate_plan(
     Ok(())
 }
 pub(super) trait ModelProvider: Sync {
+    fn resource_sample(
+        &self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<u64>> + Send + '_>> {
+        Box::pin(async { None })
+    }
     fn probe_key(&self, _root: &PortableRoot, _model: &str) -> Result<Option<String>> {
         Ok(None)
     }
@@ -350,6 +355,30 @@ pub(super) trait ModelProvider: Sync {
     }
 }
 impl ModelProvider for Runtime {
+    fn resource_sample(
+        &self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<u64>> + Send + '_>> {
+        Box::pin(async move {
+            let pid = self.process_id().await?;
+            #[cfg(target_os = "linux")]
+            {
+                let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+                status.lines().find_map(|line| {
+                    line.strip_prefix("VmRSS:")?
+                        .split_whitespace()
+                        .next()?
+                        .parse::<u64>()
+                        .ok()?
+                        .checked_mul(1024)
+                })
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = pid;
+                None
+            }
+        })
+    }
     fn probe_key(&self, root: &PortableRoot, model: &str) -> Result<Option<String>> {
         let s = Store::open(root)?;
         let m = registry::get(&s, model)?;
@@ -400,9 +429,19 @@ async fn generate_run_format(
         None => rt.generate(model, messages),
     };
     tokio::pin!(future);
+    let mut sampler = tokio::time::interval(Duration::from_secs(2));
+    sampler.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut peak_rss: Option<u64> = None;
+    let mut samples = 0u64;
     let result = loop {
         tokio::select! {
             result=&mut future=>break result,
+            _=sampler.tick()=>{
+                if let Some(rss)=rt.resource_sample().await {
+                    peak_rss=Some(peak_rss.unwrap_or(0).max(rss));
+                    samples+=1;
+                }
+            }
             _=tokio::time::sleep(Duration::from_millis(300))=>{
                 let s=Store::open(root)?;
                 let status:String=s.conn.query_row("SELECT status FROM asura_runs WHERE id=?1",[run],|r|r.get(0))?;
@@ -419,6 +458,7 @@ async fn generate_run_format(
             "inference.completed",
             json!({
                 "elapsed_ms": started.elapsed().as_millis().min(u64::MAX as u128) as u64,
+                "peak_sampled_rss_bytes":peak_rss,"resource_samples":samples,
                 "structured": structured, "passed": result.is_ok()
             }),
         );
