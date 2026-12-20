@@ -75,3 +75,14 @@ cargo check --manifest-path src-tauri/Cargo.toml --locked
 ```
 
 The schema migration is additive and takes a consistent backup of an existing database before upgrading. Consult the ledger before making release or hardware compatibility claims.
+
+
+## Local evaluation
+
+Run the opt-in evaluation with an installed local model and runtime. It creates a temporary synthetic workspace and may take substantial inference time.
+
+```sh
+./Vijaya asuras call benchmark.run --data '{"confirm":true}'
+```
+
+An optional `model` field selects an installed variant ID. The JSON result identifies the model checksum, host, runtime configuration, per-case outcome and timing. Six normal cases and the injection case use real local inference. The remaining cases exercise deterministic services, policy checks and simulated faults. Review failures and physical-host evidence separately. The benchmark result alone does not certify a stable release.

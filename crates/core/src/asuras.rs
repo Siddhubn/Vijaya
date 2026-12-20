@@ -19,6 +19,7 @@ use std::{
 mod controls;
 mod effects;
 mod engine;
+mod evaluation;
 mod workspace;
 use effects::*;
 pub use engine::execute;
@@ -846,6 +847,12 @@ fn delete_agent(s: &Store, root: &PortableRoot, v: &Value) -> Result<Value> {
 }
 
 pub async fn dispatch(root: &PortableRoot, rt: &Runtime, op: &str, v: Value) -> Result<Value> {
+    if op == "benchmark.run" {
+        let s = Store::open(root)?;
+        require(&s)?;
+        drop(s);
+        return evaluation::run(root, rt, &v).await;
+    }
     if op == "execute" {
         return execute(root, rt, field(&v, "id", 100)?).await;
     }

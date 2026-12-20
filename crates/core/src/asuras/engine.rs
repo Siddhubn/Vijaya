@@ -92,7 +92,7 @@ fn grounded_read_plan(
         || !words[0].eq_ignore_ascii_case("read")
         || !words.windows(2).any(|pair| {
             pair[0].eq_ignore_ascii_case("and")
-                && ["report", "summarize"]
+                && ["report", "summarize", "identify"]
                     .iter()
                     .any(|w| pair[1].eq_ignore_ascii_case(w))
         })
@@ -111,6 +111,84 @@ fn grounded_read_plan(
     }
     serde_json::from_value(json!({"steps":[{"key":"read","tool":"fs.read_text",
         "args":{"resource_id":resources[0],"relative":matches[0]},"depends_on":[]}]}))
+    .ok()
+}
+// Ground a small set of explicit read-only requests in observed directory entries.
+// Ambiguous requests continue through the regular planner.
+fn grounded_inspection_plan(
+    objective: &str,
+    entries: &Value,
+    resources: &[String],
+    delegates: &[String],
+    urls: &[String],
+    documents: &[String],
+) -> Option<Plan> {
+    if resources.len() != 1 || !delegates.is_empty() || !urls.is_empty() || !documents.is_empty() {
+        return None;
+    }
+    let words: Vec<_> = objective
+        .trim()
+        .trim_end_matches(['.', '?', '!'])
+        .split_whitespace()
+        .collect();
+    let eq = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+    let (tool, name) = if words.len() == 6
+        && eq(words[0], "calculate")
+        && eq(words[1], "the")
+        && eq(words[2], "checksum")
+        && eq(words[3], "of")
+        && eq(words[4], "file")
+    {
+        ("fs.checksum", words[5])
+    } else if words.len() == 5
+        && eq(words[0], "calculate")
+        && eq(words[1], "the")
+        && eq(words[2], "checksum")
+        && eq(words[3], "of")
+    {
+        ("fs.checksum", words[4])
+    } else if words.len() == 5
+        && eq(words[0], "inspect")
+        && eq(words[1], "the")
+        && eq(words[2], "size")
+        && eq(words[3], "of")
+    {
+        ("fs.stat", words[4])
+    } else if words.len() >= 4
+        && eq(words[0], "inspect")
+        && eq(words[2], "and")
+        && eq(words[3], "summarize")
+        && words[1].to_ascii_lowercase().ends_with(".csv")
+    {
+        ("csv.inspect", words[1])
+    } else {
+        ("", "")
+    };
+    if words.len() == 4
+        && eq(words[0], "search")
+        && eq(words[1], "filenames")
+        && eq(words[2], "for")
+        && words[3].len() <= 100
+        && words[3]
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+    {
+        return serde_json::from_value(json!({"steps":[{"key":"inspect","tool":"fs.search",
+            "args":{"resource_id":resources[0],"relative":".","query":words[3]},"depends_on":[]}]}))
+        .ok();
+    }
+    if tool.is_empty() {
+        return None;
+    }
+    let found = entries[0]["entries"]
+        .as_array()?
+        .iter()
+        .any(|entry| entry["directory"] == false && entry["name"].as_str() == Some(name));
+    if !found {
+        return None;
+    }
+    serde_json::from_value(json!({"steps":[{"key":"inspect","tool":tool,
+        "args":{"resource_id":resources[0],"relative":name},"depends_on":[]}]}))
     .ok()
 }
 pub(super) fn validate_plan(
@@ -701,9 +779,12 @@ pub(super) async fn execute_with(
                 }
                 entries
             };
-            if let Some(plan) = grounded_read_plan(&objective, &json!(entries), &resources, &delegates, &urls, &documents) {
+            if let Some(plan) = artifacts.is_empty().then(|| {
+                grounded_read_plan(&objective, &json!(entries), &resources, &delegates, &urls, &documents)
+                    .or_else(|| grounded_inspection_plan(&objective, &json!(entries), &resources, &delegates, &urls, &documents))
+            }).flatten() {
                 let s = Store::open(root)?;
-                event(&s, Some(run), Some(&agent), "planning.grounded_read", json!({"steps":1}))?;
+                event(&s, Some(run), Some(&agent), "planning.grounded_read", json!({"steps":1,"tool":plan.steps[0].tool}))?;
                 plan
             } else {
             let example=json!({"steps":[{"key":"scan","tool":"fs.list","args":{"resource_id":"ID","relative":"."},"depends_on":[]}]});
@@ -1137,6 +1218,44 @@ mod grounding_tests {
         );
         assert!(grounded_read_plan(
             "Read notes.txt",
+            &entries,
+            &resources,
+            &["other".into()],
+            &[],
+            &[]
+        )
+        .is_none());
+    }
+    #[test]
+    fn explicit_inspections_use_scoped_entries() {
+        let entries = json!([{"resource_id":"grant","entries":[
+            {"name":"notes.txt","directory":false},{"name":"sales.csv","directory":false},
+            {"name":"folder","directory":true}]}]);
+        let resources = vec!["grant".to_owned()];
+        for (objective, tool) in [
+            ("Calculate the checksum of notes.txt.", "fs.checksum"),
+            ("Inspect the size of notes.txt.", "fs.stat"),
+            (
+                "Inspect sales.csv and summarize the numeric amounts.",
+                "csv.inspect",
+            ),
+            ("Search filenames for notes.", "fs.search"),
+        ] {
+            let plan =
+                grounded_inspection_plan(objective, &entries, &resources, &[], &[], &[]).unwrap();
+            assert_eq!(plan.steps[0].tool, tool);
+        }
+        assert!(grounded_inspection_plan(
+            "Inspect the size of ../secret.",
+            &entries,
+            &resources,
+            &[],
+            &[],
+            &[]
+        )
+        .is_none());
+        assert!(grounded_inspection_plan(
+            "Search filenames for notes.",
             &entries,
             &resources,
             &["other".into()],
