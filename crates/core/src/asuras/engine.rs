@@ -387,16 +387,17 @@ fn windows_working_set(pid: u32) -> Option<u64> {
         }
         let mut counters: Counters = std::mem::zeroed();
         counters.size = std::mem::size_of::<Counters>() as u32;
-        let ok = GetProcessMemoryInfo(handle, &mut counters, counters_size()) != 0;
+        let ok = GetProcessMemoryInfo(
+            handle,
+            &mut counters,
+            std::mem::size_of::<Counters>() as u32,
+        ) != 0;
         CloseHandle(handle);
         if ok {
             Some(counters.working_set as u64)
         } else {
             None
         }
-    }
-    fn counters_size() -> u32 {
-        std::mem::size_of::<Counters>() as u32
     }
 }
 impl ModelProvider for Runtime {
