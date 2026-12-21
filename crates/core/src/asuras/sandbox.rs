@@ -189,6 +189,30 @@ mod isolation_tests {
         assert!(result["stderr"].as_str().unwrap().contains("Ran 1 test"));
     }
 
+    #[tokio::test]
+    #[ignore = "Requires Linux bubblewrap and user namespaces"]
+    async fn isolated_python_cannot_read_host_files_or_connect_to_host() {
+        let dir = tempfile::tempdir().unwrap();
+        let secret = tempfile::NamedTempFile::new().unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let path = serde_json::to_string(secret.path().to_str().unwrap()).unwrap();
+        let test = format!(
+            r#"import unittest, os, socket
+class Isolation(unittest.TestCase):
+ def test_isolation(self):
+  self.assertFalse(os.path.exists({path}))
+  self.assertEqual(os.environ.get("HOME"), "/tmp")
+  with socket.socket() as s:
+   s.settimeout(1)
+   self.assertNotEqual(s.connect_ex(("127.0.0.1", {port})), 0)
+"#
+        );
+        fs::write(dir.path().join("test_isolation.py"), test).unwrap();
+        let result = run(dir.path().to_owned()).await.unwrap();
+        assert_eq!(result["success"], true, "{result}");
+    }
+
     #[test]
     #[ignore = "Requires Linux bubblewrap, Git and user namespaces"]
     fn isolated_git_reads() {
