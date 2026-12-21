@@ -4,7 +4,9 @@ use crate::{
     store::{id, Store},
 };
 use anyhow::{Context, Result};
+use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeMap,
     fs,
     io::{self, Read, Write},
     path::{Path, PathBuf},
@@ -61,6 +63,97 @@ fn tree(zip: &mut ZipWriter<fs::File>, root: &Path, path: &Path) -> Result<()> {
     }
     Ok(())
 }
+
+fn asura_tree(
+    zip: &mut ZipWriter<fs::File>,
+    root: &Path,
+    path: &Path,
+    manifest: &mut BTreeMap<String, String>,
+) -> Result<()> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
+    anyhow::ensure!(!meta.file_type().is_symlink(), "Backup links are forbidden");
+    if meta.is_dir() {
+        for entry in fs::read_dir(path)? {
+            asura_tree(zip, root, &entry?.path(), manifest)?;
+        }
+    } else {
+        anyhow::ensure!(meta.is_file(), "Unsupported backup file");
+        let parts = path
+            .strip_prefix(root)?
+            .components()
+            .map(|part| {
+                let text = part.as_os_str().to_str().context("Non-UTF-8 backup path")?;
+                anyhow::ensure!(
+                    !text.contains(['\\', ':']),
+                    "Unsupported Asuras backup path"
+                );
+                Ok(text.to_owned())
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let name = parts.join("/");
+        anyhow::ensure!(asura_file(&name), "Invalid Asuras backup path");
+        zip.start_file(&name, SimpleFileOptions::default().large_file(true))?;
+        let mut input = fs::File::open(path)?;
+        let mut hash = Sha256::new();
+        let mut buffer = [0u8; 65536];
+        loop {
+            let n = input.read(&mut buffer)?;
+            if n == 0 {
+                break;
+            }
+            hash.update(&buffer[..n]);
+            zip.write_all(&buffer[..n])?;
+        }
+        manifest.insert(name, format!("{:x}", hash.finalize()));
+    }
+    Ok(())
+}
+
+fn asura_file(name: &str) -> bool {
+    [
+        "state/asura-artifacts/",
+        "state/asura-workspaces/",
+        "state/asura-mcp/",
+    ]
+    .iter()
+    .any(|prefix| name.starts_with(prefix))
+}
+
+fn verify_artifact_manifest(
+    conn: &rusqlite::Connection,
+    manifest: &BTreeMap<String, String>,
+) -> Result<()> {
+    let mut stmt = conn.prepare("SELECT relative_path,sha256 FROM asura_artifacts")?;
+    let records = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    for record in records {
+        let (path, hash) = record?;
+        anyhow::ensure!(
+            path.starts_with("state/asura-artifacts/") && manifest.get(&path) == Some(&hash),
+            "An Asuras artifact is missing or changed"
+        );
+    }
+    let mut tools =
+        conn.prepare("SELECT fixture_json FROM asura_custom_tools WHERE base_tool='mcp.call'")?;
+    for record in tools.query_map([], |r| r.get::<_, String>(0))? {
+        let data: serde_json::Value = serde_json::from_str(&record?)?;
+        let hash = data["script_sha256"]
+            .as_str()
+            .context("Missing MCP checksum")?;
+        anyhow::ensure!(
+            hash.len() == 64
+                && hash.bytes().all(|b| b.is_ascii_hexdigit())
+                && manifest
+                    .get(&format!("state/asura-mcp/{hash}.py"))
+                    .is_some_and(|v| v == hash),
+            "An MCP script is missing or changed"
+        );
+    }
+    Ok(())
+}
 pub fn export(root: &PortableRoot, destination: &Path, kind: ExportKind) -> Result<()> {
     anyhow::ensure!(!destination.exists(), "Export destination already exists");
     let parent = destination
@@ -87,7 +180,7 @@ pub fn export(root: &PortableRoot, destination: &Path, kind: ExportKind) -> Resu
         zip.start_file("export.json", SimpleFileOptions::default())?;
         zip.write_all(
             serde_json::to_string_pretty(
-                &serde_json::json!({"product":"Vijaya","kind":format!("{kind:?}"),"version":1}),
+                &serde_json::json!({"product":"Vijaya","kind":format!("{kind:?}"),"version":if matches!(kind,ExportKind::Full) {2} else {1}}),
             )?
             .as_bytes(),
         )?;
@@ -163,11 +256,19 @@ pub fn export(root: &PortableRoot, destination: &Path, kind: ExportKind) -> Resu
                 .conn
                 .execute("VACUUM INTO ?1", [snapshot.to_string_lossy().as_ref()])?;
             add_file(&mut zip, &snapshot, "state/vijaya.sqlite3")?;
-            tree(
-                &mut zip,
-                &root.path,
-                &root.path.join("state/asura-artifacts"),
-            )?;
+            let mut manifest = BTreeMap::new();
+            for dir in [
+                "state/asura-artifacts",
+                "state/asura-workspaces",
+                "state/asura-mcp",
+            ] {
+                asura_tree(&mut zip, &root.path, &root.path.join(dir), &mut manifest)?;
+            }
+            let snapshot_db = rusqlite::Connection::open(&snapshot)?;
+            verify_artifact_manifest(&snapshot_db, &manifest)?;
+            drop(snapshot_db);
+            zip.start_file("asura-backup-manifest.json", SimpleFileOptions::default())?;
+            serde_json::to_writer(&mut zip, &manifest)?;
         }
         if matches!(kind, ExportKind::Full) {
             for dir in ["app", "runtime", "models", "third_party"] {
@@ -236,6 +337,7 @@ pub fn restore(archive: &Path, destination: &Path) -> Result<()> {
             }
             let allowed = [
                 "export.json",
+                "asura-backup-manifest.json",
                 "Vijaya",
                 "Vijaya.exe",
                 "LICENSE",
@@ -245,6 +347,7 @@ pub fn restore(archive: &Path, destination: &Path) -> Result<()> {
                 "state/device-id",
             ]
             .contains(&name.as_str())
+                || asura_file(&name)
                 || [
                     "app/",
                     "runtime/",
@@ -288,12 +391,64 @@ pub fn restore(archive: &Path, destination: &Path) -> Result<()> {
             meta["product"] == "Vijaya" && meta["kind"] == "Full",
             "Not a full Vijaya backup"
         );
+        let mut verified_manifest = None;
+        if meta["version"].as_i64().unwrap_or(1) >= 2 {
+            let manifest_path = temp.join("asura-backup-manifest.json");
+            anyhow::ensure!(
+                fs::metadata(&manifest_path)?.len() <= 16 * 1024 * 1024,
+                "Backup manifest too large"
+            );
+            let manifest: BTreeMap<String, String> =
+                serde_json::from_reader(fs::File::open(&manifest_path)?)?;
+            anyhow::ensure!(
+                seen.iter().filter(|n| asura_file(n)).count() == manifest.len(),
+                "Incomplete Asuras backup manifest"
+            );
+            for (name, hash) in &manifest {
+                anyhow::ensure!(
+                    asura_file(name) && seen.contains(name),
+                    "Invalid Asuras backup manifest"
+                );
+                anyhow::ensure!(
+                    crate::registry::checksum(&temp.join(name))? == *hash,
+                    "Asuras backup checksum mismatch"
+                );
+            }
+            verified_manifest = Some(manifest);
+            fs::remove_file(manifest_path)?;
+        }
         anyhow::ensure!(
             temp.join("state/vijaya.sqlite3").is_file(),
             "Missing database"
         );
         let root = PortableRoot::existing(&temp)?;
-        Store::open(&root)?.checkpoint()?;
+        let store = Store::open(&root)?;
+        if let Some(manifest) = verified_manifest.as_ref() {
+            verify_artifact_manifest(&store.conn, manifest)?;
+        }
+        // A restored copy cannot inherit live authority or replay uncertain effects.
+        let tx = store.conn.unchecked_transaction()?;
+        tx.execute("UPDATE asura_resources SET revoked=1", [])?;
+        tx.execute("UPDATE asura_routines SET enabled=0", [])?;
+        tx.execute(
+            "UPDATE asura_approvals SET state='denied' WHERE state IN ('pending','approved')",
+            [],
+        )?;
+        tx.execute(
+            "UPDATE asura_effects SET state='uncertain' WHERE state='dispatched'",
+            [],
+        )?;
+        tx.execute("UPDATE asura_runs SET status='interrupted',error='Restored backup; review before retry',updated_at=?1 WHERE status IN ('queued','preparing','planning','running','verifying','paused','planned','awaiting_clarification')", [crate::store::now()])?;
+        tx.execute("UPDATE asura_custom_tools SET status='draft',test_result=NULL WHERE base_tool='mcp.call' AND status IN ('approved','tested')", [])?;
+        tx.execute("INSERT INTO settings VALUES ('asuras.background','false','portable') ON CONFLICT(key) DO UPDATE SET value='false'", [])?;
+        tx.execute("INSERT INTO settings VALUES ('asuras.network','false','portable') ON CONFLICT(key) DO UPDATE SET value='false'", [])?;
+        tx.execute(
+            "INSERT INTO asura_events(kind,payload,created_at) VALUES ('backup.restored','{}',?1)",
+            [crate::store::now()],
+        )?;
+        tx.commit()?;
+        store.checkpoint()?;
+        drop(store);
         fs::remove_file(temp.join("export.json"))?;
         fs::rename(&temp, &dest)?;
         Ok(())
