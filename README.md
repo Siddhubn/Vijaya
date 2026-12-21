@@ -13,9 +13,9 @@
 
 **Vijaya is an open-source, portable local AI platform.** Carry your models, conversations and knowledge on a removable drive and run inference on the host computer. Local inference needs no account, API key or internet connection.
 
-## Vijaya 2 Asuras preview
+## Vijaya v1.9.0 Asuras preview
 
-The 2.0 alpha adds optional local agents, scoped tools, task runs, reviewed approvals, memory and routines. The [Asuras guide](docs/asuras/README.md) and [implementation ledger](docs/asuras/IMPLEMENTATION_STATUS.md) describe current limits and release gates. The latest stable release remains 1.0.0.
+The [v1.9.0 preview](https://github.com/Siddhubn/Vijaya/releases/tag/v1.9.0) adds optional local agents, scoped tools, task runs, reviewed approvals, memory, routines, local Pages and portable templates. It also includes an encrypted credential vault and opt-in read-only GitHub issue access. The [Asuras guide](docs/asuras/README.md) and [implementation ledger](docs/asuras/IMPLEMENTATION_STATUS.md) describe current limits, testing and the planned v2.0.0 release gates. The latest stable release remains 1.0.0.
 
 ## Download
 
@@ -36,6 +36,8 @@ See the [Getting started guide](docs/getting-started.md) for setup, vision and t
 - **Local chat** — Stream responses, render Markdown and code, attach files or supported images, and regenerate replies.
 - **Knowledge retrieval** — Index text, code, Markdown, DOCX and PDF with local embeddings or keyword search.
 - **Developer Mode** — Load bounded project or Git diff context for code, log, JSON, SQL and API assistance.
+- **Asuras** — Create scoped agents, review plans and effects, maintain memory and skills, schedule local routines and edit revisioned Pages.
+- **Connections** — Store credentials in an encrypted portable vault and explicitly authorize GitHub issue reads.
 - **Data controls** — Search and export conversations, back up configuration or knowledge, and restore full backups to a new directory.
 - **Local integration** — Use the desktop, CLI or authenticated loopback API.
 - **Updates and diagnostics** — Stage application or runtime updates, replace models separately, roll back and inspect storage health.
@@ -57,7 +59,7 @@ On Windows use `.\Vijaya.exe` with the same arguments. Run `./Vijaya --help` for
 
 ## Privacy and security
 
-Network access is opt-in for catalog discovery, downloads and updates. Inference and embeddings run locally. The API binds to loopback and requires a generated bearer token. Full backups contain private data. See [Security](SECURITY.md) and the [privacy guide](docs/privacy.md).
+Network access is opt-in for catalog discovery, downloads, updates and Asuras online tools. Inference and embeddings run locally. The API binds to loopback and requires a generated bearer token. Full backups contain private data. See [Security](SECURITY.md) and the [privacy guide](docs/privacy.md).
 
 ## Documentation
 

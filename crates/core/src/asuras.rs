@@ -25,6 +25,7 @@ mod diagnostics;
 mod effects;
 mod engine;
 mod evaluation;
+mod github;
 mod mcp;
 mod policy;
 mod workspace;
@@ -42,6 +43,7 @@ mod starter_skills;
 mod suggestions;
 mod templates;
 mod tools;
+pub mod vault;
 mod web;
 #[cfg(windows)]
 mod windows;
@@ -954,6 +956,12 @@ fn delete_agent(s: &Store, root: &PortableRoot, v: &Value) -> Result<Value> {
 }
 
 pub async fn dispatch(root: &PortableRoot, rt: &Runtime, op: &str, v: Value) -> Result<Value> {
+    if op.starts_with("github.") {
+        let s = Store::open(root)?;
+        require(&s)?;
+        drop(s);
+        return github::dispatch(root, &v, op).await;
+    }
     if op.starts_with("template.") {
         let s = Store::open(root)?;
         require(&s)?;
@@ -1029,7 +1037,7 @@ pub async fn dispatch(root: &PortableRoot, rt: &Runtime, op: &str, v: Value) -> 
             json!({"enabled":enabled(&s)?,"filesystem":cfg!(any(target_os="linux",windows)),"network":s.setting("asuras.network")?.as_deref()==Some("true"),
           "sandboxed_commands":sandbox::available(),"background":s.setting("asuras.background")?.as_deref()==Some("true"),
           "tools":tools::NAMES,"custom_tools":{"supported":true,"type":"reviewed_read_only_aliases","base_tools":["fs.read_text","fs.stat","fs.checksum","math.calculate"]},"max_steps":8,"model":registry::active(root)?,
-          "limitations":["External account connectors and browser automation are unavailable","Command isolation requires Linux bubblewrap and Python 3","Filesystem tool availability depends on host handle support"]}),
+          "limitations":["GitHub issue access requires an unlocked desktop vault and explicit repository grants","Browser automation is unavailable","Command isolation requires Linux bubblewrap and Python 3","Filesystem tool availability depends on host handle support"]}),
         );
     }
     if op == "enable" {
@@ -1037,6 +1045,9 @@ pub async fn dispatch(root: &PortableRoot, rt: &Runtime, op: &str, v: Value) -> 
             v["confirm"] == true,
             "Explicit feature confirmation required"
         );
+        if v["enabled"] != true {
+            vault::lock_for(root);
+        }
         s.set_setting(
             "asuras.enabled",
             if v["enabled"] == true {
@@ -1913,6 +1924,55 @@ mod tests {
         )
         .await;
         assert!(diff["diff"].as_str().unwrap().contains("count"));
+    }
+    #[tokio::test]
+    async fn portable_vault_encrypts_and_revokes_connector_grants() {
+        let (tmp, root, rt) = setup();
+        call(&root, &rt, "enable", json!({"enabled":true,"confirm":true})).await;
+        let action = |op: &str, p: Value| vault::native_action(&root, op, p);
+        action(
+            "create",
+            json!({"passphrase":"a long test passphrase","confirm":true}),
+        )
+        .unwrap();
+        action(
+            "put",
+            json!({"label":"github","secret":"synthetic-token-value","confirm":true}),
+        )
+        .unwrap();
+        let encrypted = fs::read_to_string(root.path.join("state/asura-vault.json")).unwrap();
+        assert!(!encrypted.contains("synthetic-token-value"));
+        call(
+            &root,
+            &rt,
+            "github.authorize",
+            json!({"repository":"Owner/Repo","confirm":true}),
+        )
+        .await;
+        assert!(dispatch(
+            &root,
+            &rt,
+            "github.issues",
+            json!({"repository":"owner/repo","confirm":true})
+        )
+        .await
+        .is_err());
+        action("lock", json!({})).unwrap();
+        assert!(action("unlock", json!({"passphrase":"wrong test passphrase"})).is_err());
+        action("unlock", json!({"passphrase":"a long test passphrase"})).unwrap();
+        let archive = tmp.path().join("vault-backup.zip");
+        crate::backup::export(&root, &archive, crate::backup::ExportKind::Full).unwrap();
+        let restored = tmp.path().join("restored");
+        crate::backup::restore(&archive, &restored).unwrap();
+        assert!(restored.join("state/asura-vault.json").is_file());
+        action(
+            "put",
+            json!({"label":"github","secret":"replacement-token","confirm":true}),
+        )
+        .unwrap();
+        let status = call(&root, &rt, "github.status", json!({})).await;
+        assert_eq!(status["repositories"], json!([]));
+        vault::lock();
     }
     #[tokio::test]
     async fn templates_import_without_private_state_or_grants() {

@@ -165,6 +165,21 @@ async fn perform(
     result.map_err(|e| e.to_string())
 }
 #[tauri::command]
+async fn vault_action(
+    action: String,
+    payload: Value,
+    state: State<'_, Desktop>,
+) -> Result<Value, String> {
+    let _admission = state.admission.read().await;
+    if state.stopping.load(Ordering::SeqCst) || !state.connected.load(Ordering::SeqCst) {
+        return Err("Portable storage is unavailable.".into());
+    }
+    let root = state.root.clone();
+    tokio::task::spawn_blocking(move || vijaya_core::asuras::vault::native_action(&root, &action, payload))
+        .await.map_err(|_| "Vault operation failed.".to_string())?
+        .map_err(|e| e.to_string())
+}
+#[tauri::command]
 async fn prepare_removal(
     app: tauri::AppHandle,
     state: State<'_, Desktop>,
@@ -180,6 +195,7 @@ async fn prepare_removal(
             vijaya_core::asuras::dispatch(&root, &rt, "stop-all", json!({"confirm":true})).await;
         rt.stop().await?;
         let _exclusive_admission = state.admission.write().await;
+        vijaya_core::asuras::vault::lock();
         rt.stop().await?;
         state.connected.store(false, Ordering::SeqCst);
         *state.lease.lock().unwrap() = None;
@@ -298,6 +314,7 @@ fn main() {
                             .as_deref()
                             == Some(&monitor_identity);
                     if !present && monitor_connected.swap(false, Ordering::SeqCst) {
+                        vijaya_core::asuras::vault::lock();
                         *lease.lock().unwrap() = None;
                         let _ = monitor_runtime.stop().await;
                         let _ =
@@ -322,7 +339,7 @@ fn main() {
             });
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![perform, prepare_removal])
+        .invoke_handler(tauri::generate_handler![perform, prepare_removal, vault_action])
         .run(tauri::generate_context!())
         .expect("Desktop failed");
 }
