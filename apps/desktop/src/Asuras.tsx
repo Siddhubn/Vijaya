@@ -72,7 +72,7 @@ export default function Asuras({models}:{models:{id:string;name:string}[]}){
   setEditing(false);setName('');setProfile({...blank});await refresh();setNotice('Agent profile saved.');
  }
  function edit(){if(!details)return;setName(details.name);setProfile(parse(details.profile_json));setEditing(true)}
- async function run(id:string){setRunning(id);try{await api('execute',{id});setNotice('Run completed.')}catch(e){setError(String(e))}finally{setRunning('');await loadTab('Runs')}}
+ async function run(id:string){setRunning(id);try{const result=await api('execute',{id});setNotice(result.approval?'Plan requires approval in Approvals.':'Run status · '+result.status)}catch(e){setError(String(e))}finally{setRunning('');await loadTab('Runs')}}
  return <div className="asuras">
   <p>Persistent local teammates using your installed Vijaya models.</p>
   {error&&<div role="alert" className="alert">{error}</div>}{notice&&<div role="status" className="notice">{notice}</div>}
@@ -178,9 +178,9 @@ export default function Asuras({models}:{models:{id:string;name:string}[]}){
     <button onClick={()=>{if(confirm('Remove this fact for all agents?'))void guard(()=>mutate('shared-memory.forget',{id:m.id,confirm:true}))}}>Forget</button></div>)}
   </section>}
   {tab==='Tools'&&selected&&toolPolicy&&<section><h3>Tool restrictions</h3>
-   <p>Block individual tools for this agent. Built-in approval requirements always remain in force.</p>
-   {policyTools.filter(t=>t!=='user.clarify').map(t=><label className="check" key={t}><input type="checkbox" checked={toolPolicy.denied.includes(t)} onChange={e=>setToolPolicy({...toolPolicy,denied:e.target.checked?[...toolPolicy.denied,t]:toolPolicy.denied.filter((x:string)=>x!==t)})}/> Block {t}</label>)}
-   <button onClick={()=>{if(confirm('Save tool restrictions? Existing effect approvals will need to be requested again.'))void guard(async()=>{setToolPolicy(await api('policy.set',{agent_id:selected,expected_revision:toolPolicy.revision,denied:toolPolicy.denied,confirm:true}));setNotice('Tool restrictions saved.')})}}>Save restrictions</button>
+   <p>Require plan approval or block individual tools. Built-in effect approvals always remain in force.</p>
+   {policyTools.filter(t=>t!=='user.clarify').map(t=><label key={t}>{t}<select value={toolPolicy.denied.includes(t)?'deny':(toolPolicy.ask||[]).includes(t)?'ask':'allow'} onChange={e=>setToolPolicy({...toolPolicy,denied:[...toolPolicy.denied.filter((x:string)=>x!==t),...(e.target.value==='deny'?[t]:[])],ask:[...(toolPolicy.ask||[]).filter((x:string)=>x!==t),...(e.target.value==='ask'?[t]:[])]})}><option value="allow">Built-in policy</option><option value="ask" disabled={['fs.apply','artifact.export','test.run'].includes(t)}>Ask for plan approval</option><option value="deny">Block</option></select></label>)}
+   <button onClick={()=>{if(confirm('Save tool restrictions? Existing effect approvals will need to be requested again.'))void guard(async()=>{setToolPolicy(await api('policy.set',{agent_id:selected,expected_revision:toolPolicy.revision,denied:toolPolicy.denied,ask:toolPolicy.ask||[],confirm:true}));setNotice('Tool restrictions saved.')})}}>Save restrictions</button>
    <button onClick={()=>void guard(async()=>setToolPolicy(await api('policy.get',{agent_id:selected})))}>Reload restrictions</button>
   </section>}
   {tab==='Tools'&&selected&&<section><h3>Custom tools</h3>
@@ -255,7 +255,7 @@ export default function Asuras({models}:{models:{id:string;name:string}[]}){
   </section>}
   {tab==='Approvals'&&<section><h3>Action approvals</h3>{items.map(a=><div className="item" key={a.id}><div><strong>{a.state}</strong><pre>{a.action_json}</pre><small>Expires {a.expires_at}</small></div><div className="actions">
     {a.state==='pending'&&['approve_once','deny'].map(decision=><button key={decision} onClick={()=>{if(confirm(decision==='approve_once'?'Approve this exact action once?':'Deny this action?'))void guard(()=>mutate('approval.decide',{id:a.id,digest:a.digest,decision}))}}>{decision==='approve_once'?'Approve once':'Deny'}</button>)}
-    {a.state==='approved'&&<button onClick={()=>{if(confirm('Execute this approved action once?'))void guard(()=>mutate(JSON.parse(a.action_json).kind==='fs.apply'?'approval.execute':JSON.parse(a.action_json).kind==='test.run'?'test.execute':'export.execute',{id:a.id,digest:a.digest}))}}>Execute approved action</button>}</div></div>)}</section>}
+    {a.state==='approved'&&(JSON.parse(a.action_json).kind==='tool.plan'?<button onClick={()=>{if(confirm('Run this approved plan once?'))void guard(async()=>{await api('start',{id:a.run_id});const result=await api('execute',{id:a.run_id});setNotice('Run status · '+result.status);await loadTab('Approvals')})}}>Run approved plan</button>:<button onClick={()=>{if(confirm('Execute this approved action once?'))void guard(()=>mutate(JSON.parse(a.action_json).kind==='fs.apply'?'approval.execute':JSON.parse(a.action_json).kind==='test.run'?'test.execute':'export.execute',{id:a.id,digest:a.digest}))}}>Execute approved action</button>)}</div></div>)}</section>}
   {tab==='Inbox'&&<section><h3>Local notifications</h3>
    {quiet&&<div><label className="check"><input type="checkbox" checked={!!quiet.enabled} onChange={e=>setQuiet({...quiet,enabled:e.target.checked})}/> Suppress inbox attention during quiet hours</label>
     <div className="inline"><label>Start<input type="time" value={quiet.start} onChange={e=>setQuiet({...quiet,start:e.target.value})}/></label><label>End<input type="time" value={quiet.end} onChange={e=>setQuiet({...quiet,end:e.target.value})}/></label><label>Time zone<input value={quiet.timezone} onChange={e=>setQuiet({...quiet,timezone:e.target.value})}/></label></div>

@@ -886,7 +886,10 @@ pub(super) async fn execute_with(
             let entries = {
                 let s = Store::open(root)?;
                 let mut entries = Vec::new();
-                for rid in &resources {
+                let policy=policy::get(&s,&agent)?;
+                let list_restricted=["denied","ask"].iter().any(|key|
+                    policy[key].as_array().is_some_and(|a|a.iter().any(|v|v=="fs.list")));
+                for rid in resources.iter().filter(|_| !list_restricted) {
                     let (path, identity) = resource(&s, root, &agent, rid)?;
                     let listing = open_scoped(&path, ".", true, &identity)
                         .and_then(|f| list_scoped(&f))
@@ -948,7 +951,11 @@ pub(super) async fn execute_with(
         // Recover once from a failed initial read before any effects or checkpoints.
         // The replacement is restricted to read-only local tools.
         let safe_read=|name:&str| ["fs.list","fs.read_text","fs.stat","fs.checksum","fs.search","fs.search_text","csv.inspect","math.calculate","knowledge.query","artifact.read"].contains(&name);
-        if mode=="live" && !was_existing && plan.steps.iter().all(|step|safe_read(&step.tool)) {
+        let ask_active = {
+            let s=Store::open(root)?;
+            policy::get(&s,&agent)?["ask"].as_array().is_some_and(|a| !a.is_empty())
+        };
+        if mode=="live" && !was_existing && !ask_active && plan.steps.iter().all(|step|safe_read(&step.tool)) {
             if let Some(first)=plan.steps.first() {
                 let failure={
                     let s=Store::open(root)?;
@@ -979,7 +986,7 @@ pub(super) async fn execute_with(
                 }
             }
         }
-        {
+        let policy_revision = {
             mcp::check_plan(&plan,&custom_ids)?;
             let s=Store::open(root)?;validate_plan(&s,root,&agent,&plan,&resources,&delegates,&urls,&documents,&artifacts)?;
             if let Some(body)=skill.as_deref() { skill_review::plan(body,&plan)?; }
@@ -990,13 +997,23 @@ pub(super) async fn execute_with(
                 transition(&s,run,"planning","planned",None)?;
                 return Ok(json!({"run_id":run,"status":"planned","plan":plan}));
             }
+            let (revision, approval)=policy::authorize_plan(&s,root,&agent,run,&plan)?;
+            if let Some(approval)=approval {
+                transition(&s,run,"planning","planned",None)?;
+                return Ok(json!({"run_id":run,"status":"planned","approval":approval,"plan":plan}));
+            }
             transition(&s,run,"planning","running",None)?;
-        }
+            revision
+        };
         let mut recovered=false;
         let observations= 'execution: loop {
         let mut observations=Vec::<Value>::new();
         let mut replacement_plan=None;
         for (index,step) in plan.steps.iter().enumerate() {
+            {
+                let s=Store::open(root)?;
+                ensure!(policy::check(&s,&agent,&step.tool)? == policy_revision, "Tool policy changed; stop and review");
+            }
             custom_tools::selected(&Store::open(root)?, &agent, &custom_ids)?;
             let previous:Option<String>={let s=Store::open(root)?;
                 s.conn.query_row("SELECT observation_json FROM asura_steps WHERE run_id=?1 AND step_key=?2 AND state='observed'",params![run,step.key],|r|r.get(0)).optional()?.flatten()
@@ -1098,7 +1115,7 @@ pub(super) async fn execute_with(
                 Ok(value)=>value,
                 Err(error)=>{
                     let local_read=|name:&str| ["fs.list","fs.read_text","fs.stat","fs.checksum","fs.search","fs.search_text","csv.inspect","math.calculate","knowledge.query","artifact.read"].contains(&name);
-                    if recovered || mode!="live" || !plan.steps.iter().all(|s|local_read(&s.tool)) {
+                    if recovered || ask_active || mode!="live" || !plan.steps.iter().all(|s|local_read(&s.tool)) {
                         return Err(error);
                     }
                     {let s=Store::open(root)?;ensure_running(&s,run)?;}

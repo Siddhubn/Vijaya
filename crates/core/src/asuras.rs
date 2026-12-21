@@ -2515,6 +2515,54 @@ mod execution_tests {
     }
     #[cfg(any(target_os = "linux", windows))]
     #[tokio::test]
+    async fn ask_policy_pauses_and_consumes_exact_plan_approval() {
+        let (_tmp, root, s) = setup();
+        let a = agent(&s, "Calculator");
+        policy::set(&s,&json!({"agent_id":a,"expected_revision":0,"denied":[],"ask":["math.calculate"],"confirm":true})).unwrap();
+        let run = submit(
+            &s,
+            &json!({"agent_id":a,"objective":"Calculate a sum"}),
+            None,
+        )
+        .unwrap()["run_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let plan=json!({"steps":[{"key":"sum","tool":"math.calculate","args":{"operation":"sum","values":[1,2]},"depends_on":[]}]}).to_string();
+        let m = model(&[&plan, "# Result\nThe sum is 3."]);
+        let waiting = execute_with(&root, &m, &run).await.unwrap();
+        assert_eq!(waiting["status"], "planned");
+        let approval = &waiting["approval"];
+        let count: i64 = s
+            .conn
+            .query_row(
+                "SELECT count(*) FROM asura_steps WHERE run_id=?1",
+                [&run],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 0);
+        decide(
+            &s,
+            &json!({"id":approval["id"],"digest":approval["digest"],"decision":"approve_once"}),
+        )
+        .unwrap();
+        transition(&s, &run, "planned", "queued", None).unwrap();
+        assert_eq!(
+            execute_with(&root, &m, &run).await.unwrap()["status"],
+            "succeeded"
+        );
+        let state: String = s
+            .conn
+            .query_row(
+                "SELECT state FROM asura_approvals WHERE id=?1",
+                [approval["id"].as_str().unwrap()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(state, "consumed");
+    }
+    #[tokio::test]
     async fn staged_changes_require_bound_approval_and_preimage() {
         let (tmp, root, s) = setup();
         let a = agent(&s, "Editor");
