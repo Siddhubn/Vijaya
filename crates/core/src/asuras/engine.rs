@@ -15,19 +15,48 @@ pub(super) async fn generate_format(
     messages: Value,
     schema: Option<Value>,
 ) -> Result<String> {
+    generate_with_priority(rt, model, messages, schema, false).await
+}
+async fn generate_with_priority(
+    rt: &Runtime,
+    model: &str,
+    messages: Value,
+    schema: Option<Value>,
+    background: bool,
+) -> Result<String> {
+    let started = std::time::Instant::now();
     let mut payload = json!({"messages":messages,"stream":true,"temperature":0.1,"max_tokens":768});
     if let Some(schema) = schema {
         payload["response_format"] = json!({"type":"json_schema","json_schema":{"name":"asuras","strict":true,"schema":schema}});
     }
-    let response = rt.proxy(model, "/v1/chat/completions", payload).await?;
+    let response = if background {
+        rt.proxy_background(model, "/v1/chat/completions", payload)
+            .await?
+    } else {
+        rt.proxy(model, "/v1/chat/completions", payload).await?
+    };
     ensure!(
         response.status().is_success(),
         "Local inference returned HTTP {}",
         response.status()
     );
+    let wait = response
+        .headers()
+        .get("x-vijaya-queue-wait-ms")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse().ok());
+    crate::runtime::record_stream(wait, None, false);
     let text = tokio::time::timeout(
         Duration::from_secs(180),
-        crate::runtime::collect_stream(response, |_| {}),
+        crate::runtime::collect_stream(response, |chunk| {
+            if !chunk.is_empty() {
+                crate::runtime::record_stream(
+                    None,
+                    Some(started.elapsed().as_millis().min(u64::MAX as u128) as u64),
+                    true,
+                );
+            }
+        }),
     )
     .await
     .context("Inference timed out")??;
@@ -627,7 +656,7 @@ impl ModelProvider for Runtime {
         model: &'a str,
         messages: Value,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String>> + Send + 'a>> {
-        Box::pin(generate(self, model, messages))
+        Box::pin(generate_with_priority(self, model, messages, None, true))
     }
     fn structured<'a>(
         &'a self,
@@ -635,7 +664,13 @@ impl ModelProvider for Runtime {
         messages: Value,
         schema: Value,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String>> + Send + 'a>> {
-        Box::pin(generate_format(self, model, messages, Some(schema)))
+        Box::pin(generate_with_priority(
+            self,
+            model,
+            messages,
+            Some(schema),
+            true,
+        ))
     }
 }
 pub(super) async fn generate_run(
@@ -661,12 +696,13 @@ async fn generate_run_format(
         Some(schema) => rt.structured(model, messages, schema),
         None => rt.generate(model, messages),
     };
+    let future = crate::runtime::measure_inference(future);
     tokio::pin!(future);
     let mut sampler = tokio::time::interval(Duration::from_secs(2));
     sampler.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut peak_rss: Option<u64> = None;
     let mut samples = 0u64;
-    let result = loop {
+    let (result, metrics) = loop {
         tokio::select! {
             result=&mut future=>break result,
             _=sampler.tick()=>{
@@ -692,6 +728,8 @@ async fn generate_run_format(
             json!({
                 "elapsed_ms": started.elapsed().as_millis().min(u64::MAX as u128) as u64,
                 "peak_sampled_rss_bytes":peak_rss,"resource_samples":samples,
+                "queue_wait_ms":metrics.queue_wait_ms,"first_token_ms":metrics.first_token_ms,
+                "stream_chunks":metrics.stream_chunks,
                 "structured": structured, "passed": result.is_ok()
             }),
         );
