@@ -369,10 +369,7 @@ fn submit(s: &Store, v: &Value, parent: Option<&str>) -> Result<Value> {
     let criteria = v.get("criteria").cloned().unwrap_or_else(|| json!({}));
     controls::validate_criteria(&criteria)?;
     let format = v["format"].as_str().unwrap_or("markdown");
-    ensure!(
-        ["markdown", "json", "csv", "diff"].contains(&format),
-        "Invalid output format"
-    );
+    ensure!(report_extension(format).is_some(), "Invalid output format");
     let mode = v["mode"].as_str().unwrap_or("live");
     ensure!(
         ["live", "plan", "dry_run"].contains(&mode),
@@ -722,10 +719,7 @@ fn routine(s: &Store, v: &Value) -> Result<Value> {
     let limit = v["daily_limit"].as_i64().unwrap_or(10);
     ensure!((1..=100).contains(&limit), "Invalid daily limit");
     let format = v["format"].as_str().unwrap_or("markdown");
-    ensure!(
-        ["markdown", "json", "csv", "diff"].contains(&format),
-        "Invalid output format"
-    );
+    ensure!(report_extension(format).is_some(), "Invalid output format");
     let id_ = id();
     s.conn.execute("INSERT INTO asura_routines(id,agent_id,name,objective,kind,interval_seconds,resource_id,enabled,next_due,last_digest,created_at,schedule,timezone) VALUES (?1,?2,?3,?4,?5,?6,?7,0,?8,NULL,?9,?10,?11)",params![id_,agent,name,objective,kind,seconds,rid,due,now(),expression,zone])?;
     s.conn.execute(
@@ -927,7 +921,12 @@ fn delete_agent(s: &Store, root: &PortableRoot, v: &Value) -> Result<Value> {
             .and_then(|x| x.to_str())
             .and_then(|x| {
                 x.rsplit_once('.')
-                    .filter(|(_, ext)| ["md", "json", "csv", "diff"].contains(ext))
+                    .filter(|(_, ext)| {
+                        [
+                            "md", "json", "csv", "diff", "txt", "py", "rs", "ts", "js", "sql",
+                        ]
+                        .contains(ext)
+                    })
                     .map(|(stem, _)| stem)
             })
             .is_some_and(|x| uuid::Uuid::parse_str(x).is_ok());
@@ -1892,6 +1891,46 @@ mod tests {
         assert!(diff["diff"].as_str().unwrap().contains("count"));
     }
     #[tokio::test]
+    async fn text_and_code_artifacts_preserve_file_extensions() {
+        let (_tmp, root, rt) = setup();
+        call(&root, &rt, "enable", json!({"enabled":true,"confirm":true})).await;
+        let agent = agent(&root, &rt, "Writer").await;
+        let s = Store::open(&root).unwrap();
+        for (format, ext) in [
+            ("text", "txt"),
+            ("python", "py"),
+            ("rust", "rs"),
+            ("typescript", "ts"),
+            ("javascript", "js"),
+            ("sql", "sql"),
+        ] {
+            let job = submit(
+                &s,
+                &json!({"agent_id":agent,"objective":"Write a sample","format":format}),
+                None,
+            )
+            .unwrap();
+            let run = job["run_id"].as_str().unwrap();
+            let art = artifact_with_format(&s, &root, run, &agent, "sample content", format, &[])
+                .unwrap();
+            let aid = art["id"].as_str().unwrap();
+            let path: String = s
+                .conn
+                .query_row(
+                    "SELECT relative_path FROM asura_artifacts WHERE id=?1",
+                    [aid],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(path.ends_with(&format!(".{ext}")));
+            assert_eq!(
+                artifact_content(&s, &root, aid).unwrap().0,
+                "sample content"
+            );
+        }
+        assert!(validate_report("sample", "unknown").is_err());
+    }
+    #[tokio::test]
     async fn structured_artifacts_and_skill_fixtures() {
         let (_tmp, root, rt) = setup();
         call(&root, &rt, "enable", json!({"enabled":true,"confirm":true})).await;
@@ -2760,6 +2799,67 @@ mod execution_tests {
 mod migration_and_policy_tests {
     use super::*;
     #[test]
+    fn source_format_migration_preserves_existing_outputs_and_triggers() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = PortableRoot::open(temp.path().join("drive")).unwrap();
+        let conn = rusqlite::Connection::open(root.path.join("state/vijaya.sqlite3")).unwrap();
+        for sql in [
+            include_str!("../../../migrations/001_initial.sql"),
+            include_str!("../../../migrations/002_document_sources.sql"),
+            include_str!("../../../migrations/003_asuras.sql"),
+            include_str!("../../../migrations/004_asuras_outputs.sql"),
+            include_str!("../../../migrations/005_routine_limits.sql"),
+            include_str!("../../../migrations/006_task_criteria.sql"),
+            include_str!("../../../migrations/007_chat_mentions.sql"),
+            include_str!("../../../migrations/008_custom_tools.sql"),
+            include_str!("../../../migrations/009_delegation_budgets.sql"),
+            include_str!("../../../migrations/010_artifact_revisions.sql"),
+            include_str!("../../../migrations/011_suggestions.sql"),
+            include_str!("../../../migrations/012_workspaces.sql"),
+        ] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.execute_batch("
+            INSERT INTO asura_agents VALUES ('a','Agent','','spark','active',0,1,'t','t');
+            INSERT INTO asura_tasks(id,agent_id,objective,request_digest,resources_json,delegates_json,urls_json,documents_json,mode,created_at)
+              VALUES ('task','a','Goal','digest','[]','[]','[]','[]','live','t');
+            INSERT INTO asura_task_outputs VALUES ('task','csv');
+            INSERT INTO asura_routines(id,agent_id,name,objective,kind,interval_seconds,enabled,next_due,created_at,output_format)
+              VALUES ('routine','a','Routine','Goal','interval',60,0,0,'t','json');
+            INSERT INTO asura_triggers VALUES ('routine','event',NULL,'queued','t');
+        ").unwrap();
+        drop(conn);
+        let s = Store::open(&root).unwrap();
+        let output: String = s
+            .conn
+            .query_row(
+                "SELECT format FROM asura_task_outputs WHERE task_id='task'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let routine: String = s
+            .conn
+            .query_row(
+                "SELECT output_format FROM asura_routines WHERE id='routine'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let triggers: i64 = s
+            .conn
+            .query_row(
+                "SELECT count(*) FROM asura_triggers WHERE routine_id='routine'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(output, "csv");
+        assert_eq!(routine, "json");
+        assert_eq!(triggers, 1);
+        s.checkpoint().unwrap();
+    }
+    #[test]
     fn upgrades_v2_without_changing_chat_and_keeps_backup() {
         let temp = tempfile::tempdir().unwrap();
         let root = PortableRoot::open(temp.path().join("drive")).unwrap();
@@ -2786,7 +2886,7 @@ mod migration_and_policy_tests {
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 12);
+        assert_eq!(version, 13);
         let backups: Vec<_> = fs::read_dir(root.path.join("backups")).unwrap().collect();
         assert_eq!(backups.len(), 1);
         let backup = rusqlite::Connection::open(backups[0].as_ref().unwrap().path()).unwrap();

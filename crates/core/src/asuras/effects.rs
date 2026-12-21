@@ -1,12 +1,28 @@
 use super::*;
 
+pub(super) fn report_extension(format: &str) -> Option<&'static str> {
+    Some(match format {
+        "markdown" => "md",
+        "json" => "json",
+        "csv" => "csv",
+        "diff" => "diff",
+        "text" => "txt",
+        "python" => "py",
+        "rust" => "rs",
+        "typescript" => "ts",
+        "javascript" => "js",
+        "sql" => "sql",
+        _ => return None,
+    })
+}
+
 pub(super) fn validate_report(text: &str, format: &str) -> Result<()> {
     ensure!(
         !text.trim().is_empty() && text.len() <= MAX_TEXT,
         "Invalid artifact"
     );
     match format {
-        "markdown" => {}
+        "markdown" | "text" | "python" | "rust" | "typescript" | "javascript" | "sql" => {}
         "json" => {
             let value: Value = serde_json::from_str(text)?;
             ensure!(
@@ -55,13 +71,7 @@ pub(super) fn artifact_with_format(
     sources: &[String],
 ) -> Result<Value> {
     validate_report(text, format)?;
-    let extension = match format {
-        "markdown" => "md",
-        "json" => "json",
-        "csv" => "csv",
-        "diff" => "diff",
-        _ => bail!("Unsupported report format"),
-    };
+    let extension = report_extension(format).context("Unsupported report format")?;
     ensure!(
         !text.trim().is_empty() && text.len() <= MAX_TEXT,
         "Invalid artifact"
