@@ -47,6 +47,7 @@ export default function Asuras({models}:{models:{id:string;name:string}[]}){
  const [routineSkill,setRoutineSkill]=useState(''),[routineLimit,setRoutineLimit]=useState(10),[routineFormat,setRoutineFormat]=useState('markdown');
  const [editingRoutine,setEditingRoutine]=useState<Row|null>(null),[routineResource,setRoutineResource]=useState('');
  const [quiet,setQuiet]=useState<Row|null>(null),[attention,setAttention]=useState(0);
+ const [desktopNotify,setDesktopNotify]=useState<boolean|null>(null);
  const [suggestions,setSuggestions]=useState<Row[]|null>(null),[suggestionsMuted,setSuggestionsMuted]=useState(false);
  const [history,setHistory]=useState<Row[]>([]),[artifactDraft,setArtifactDraft]=useState<string|null>(null),[artifactDiff,setArtifactDiff]=useState('');
  const [exportPath,setExportPath]=useState(''),[exportId,setExportId]=useState(''),[running,setRunning]=useState('');
@@ -58,6 +59,7 @@ export default function Asuras({models}:{models:{id:string;name:string}[]}){
   if(ops[t]&&(!['Memory','Skills'].includes(t)||id))setItems(await api(ops[t],{agent_id:id}));
   if(t==='Memory'&&id)setShared(await api('shared-memory.list',{agent_id:id}));
   if(t==='Audit')setAudit(await api('audit.export',{after:0}));
+  if(t==='Inbox')setDesktopNotify((await api('notification.desktop')).enabled);
   if(t==='Tools'){setToolPolicy(null);if(id&&agents.some(a=>a.id===id&&a.status==='active')){setToolPolicy(await api('policy.get',{agent_id:id}));setPolicyTools([...(await api('tools.list')).map((x:Row)=>x.name),'fs.apply','artifact.export','test.run'])}}
  }
  useEffect(()=>{void guard(refresh)},[]);
@@ -264,6 +266,7 @@ export default function Asuras({models}:{models:{id:string;name:string}[]}){
     {a.state==='pending'&&['approve_once','deny'].map(decision=><button key={decision} onClick={()=>{if(confirm(decision==='approve_once'?'Approve this exact action once?':'Deny this action?'))void guard(()=>mutate('approval.decide',{id:a.id,digest:a.digest,decision}))}}>{decision==='approve_once'?'Approve once':'Deny'}</button>)}
     {a.state==='approved'&&(JSON.parse(a.action_json).kind==='tool.plan'?<button onClick={()=>{if(confirm('Run this approved plan once?'))void guard(async()=>{await api('start',{id:a.run_id});const result=await api('execute',{id:a.run_id});setNotice('Run status · '+result.status);await loadTab('Approvals')})}}>Run approved plan</button>:<button onClick={()=>{if(confirm('Execute this approved action once?'))void guard(()=>mutate(JSON.parse(a.action_json).kind==='fs.apply'?'approval.execute':JSON.parse(a.action_json).kind==='test.run'?'test.execute':'export.execute',{id:a.id,digest:a.digest}))}}>Execute approved action</button>)}</div></div>)}</section>}
   {tab==='Inbox'&&<section><h3>Local notifications</h3>
+   {desktopNotify!==null&&<label className="check"><input type="checkbox" checked={desktopNotify} onChange={e=>{const enabled=e.target.checked;if(confirm('Change native desktop notifications?'))void guard(async()=>{const result=await api('notification.desktop.set',{enabled,confirm:true});setDesktopNotify(result.enabled);setNotice('Desktop notification setting saved.')})}}/> Enable native desktop notifications</label>}
    {quiet&&<div><label className="check"><input type="checkbox" checked={!!quiet.enabled} onChange={e=>setQuiet({...quiet,enabled:e.target.checked})}/> Suppress inbox attention during quiet hours</label>
     <div className="inline"><label>Start<input type="time" value={quiet.start} onChange={e=>setQuiet({...quiet,start:e.target.value})}/></label><label>End<input type="time" value={quiet.end} onChange={e=>setQuiet({...quiet,end:e.target.value})}/></label><label>Time zone<input value={quiet.timezone} onChange={e=>setQuiet({...quiet,timezone:e.target.value})}/></label></div>
     <button onClick={()=>{if(confirm('Save quiet hours?'))void guard(async()=>{await api('notification.quiet.set',{...quiet,confirm:true});const q=await api('notification.quiet');setQuiet(q.settings);setAttention(q.attention_count);setNotice('Quiet hours saved.')})}}>Save quiet hours</button>

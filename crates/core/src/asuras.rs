@@ -1236,7 +1236,7 @@ pub async fn dispatch(root: &PortableRoot, rt: &Runtime, op: &str, v: Value) -> 
         "policy.get"=>policy::get(&s,field(&v,"agent_id",100)?),
         "policy.set"=>policy::set(&s,&v),
         "background"=>{ensure!(v["confirm"]==true,"Confirm background operation");s.set_setting("asuras.background",if v["enabled"]==true{"true"}else{"false"})?;Ok(json!({"enabled":v["enabled"]==true}))},
-        "notification.quiet"|"notification.quiet.set"=>notifications::dispatch(&s,&v,op),
+        "notification.quiet"|"notification.quiet.set"|"notification.desktop"|"notification.desktop.set"|"notification.desktop.pending"|"notification.desktop.delivered"=>notifications::dispatch(&s,&v,op),
         "notifications"=>rows(&s,"SELECT * FROM asura_notifications ORDER BY created_at DESC LIMIT 100",&[]),
         "notification.read"=>{s.conn.execute("UPDATE asura_notifications SET seen=1 WHERE id=?1",[field(&v,"id",100)?])?;Ok(json!({"ok":true}))},
         "artifact.revisions"|"artifact.revise"|"artifact.compare"=>artifacts::dispatch(&s,root,&v,op),
@@ -2936,7 +2936,7 @@ mod migration_and_policy_tests {
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 13);
+        assert_eq!(version, 14);
         let backups: Vec<_> = fs::read_dir(root.path.join("backups")).unwrap().collect();
         assert_eq!(backups.len(), 1);
         let backup = rusqlite::Connection::open(backups[0].as_ref().unwrap().path()).unwrap();

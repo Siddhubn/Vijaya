@@ -1,40 +1,42 @@
 # Asuras V2 development status
 
-Initial state: specification only. No existing repository was inspected or implemented as part of assembling this pack. V1 documents verified for exact original baseline, not code status.
+The original specification was prepared before repository inspection. The current implementation and acceptance evidence are tracked in the [implementation ledger](../../IMPLEMENTATION_STATUS.md). V2.0 remains an alpha until the mandatory P0 gates pass.
 
 ## Milestones
-| Milestone | State | Commit / evidence | Next |
-|---|---|---|---|
-| 0 audit | NOT STARTED | — | inspect actual repository, map V1 interfaces |
-| 1 foundation | NOT STARTED | — | migrations & agent profile shared runtime |
-| 2 task/tool/approval/artifacts | NOT STARTED | — | safe end-to-end report |
-| 3 memory/skills/RAG | NOT STARTED | — | scoped retrieval and revision |
-| 4 routines/delegation | NOT STARTED | — | dedupe and portable background |
-| 5 release hardening | NOT STARTED | — | physical matrix, tests and packaging |
-| V2.1 | PLANNED | — | provider-specific, browser, voice, Pages |
-| V2.2+ | PLANNED | — | conditional remote/team/desktop/media |
+
+| Milestone | State | Evidence and remaining work |
+|---|---|---|
+| 0 audit | IMPLEMENTED | Repository and V1 integration mapped in the ledger and architecture documentation |
+| 1 foundation | IMPLEMENTED | Agent persistence and shared local runtime, with host acceptance outstanding |
+| 2 task/tool/approval/artifacts | IMPLEMENTED | Bounded task engine, tool policies, approval binding and artifact revisions |
+| 3 memory/skills/RAG | IMPLEMENTED | Scoped memory, document grants, skill review and packages |
+| 4 routines/delegation | IMPLEMENTED | Durable scheduling, bounded delegation and local inbox |
+| 5 release hardening | PARTIAL | Recovery, backup and Linux isolation checked. Physical media and supported host matrix remain |
+| V2.1 | PLANNED | Provider-specific connectors, browser, voice and Pages require separate gates |
+| V2.2+ | PLANNED | Conditional remote, team, desktop and media features |
 
 ## Requirement ledger
-| ID | Priority | Implementation status | Test refs | Evidence/limitations |
+
+| ID | Priority | Implementation status | Test refs | Evidence and limitations |
 |---|---|---|---|---|
-| AS-01 | P0 | Not started | T01 | — |
-| AS-02 | P0 | Not started | T02,T03 | — |
-| AS-03 | P0 | Not started | T04 | — |
-| AS-04 | P0 | Not started | T05,T06,T18 | — |
-| AS-05 | P0/P1/P2 | Not started | T07,T08,T09,T30 | — |
-| AS-06 | P0/P1 | Not started | T10,T28,T29 | — |
-| AS-07 | P0 | Not started | T11,T12 | — |
-| AS-08 | P0/P1 | Not started | T13 | — |
-| AS-09 | P0/P1 | Not started | T14,T33 | — |
-| AS-10 | P0/P1 | Not started | T15,T16,T31 | — |
-| AS-11 | P0 | Not started | T17,T18,T28 | — |
-| AS-12 | P0/P1/P2 | Not started | T19,T20,T35 | — |
-| AS-13 | P0/P1/P2 | Not started | T21,T34 | — |
-| AS-14 | P0/P2 | Not started | T22,T32 | — |
-| AS-15 | P1 | Not started | T23,T29,T30 | — |
-| AS-16 | P0 | Not started | T24,T25 | — |
-| AS-17 | P1/P2 | Not started | T26,T35 | — |
-| AS-18 | P0 | Not started | T27,T36 | — |
+| AS-01 | P0 | Partial | T01 | Agent lifecycle, revisions and templates. Full desktop acceptance pending |
+| AS-02 | P0 | Partial | T02,T03 | Shared broker, bounded queue and model checks. Hardware matrix pending |
+| AS-03 | P0 | Partial | T04 | Persistent chat, scoped references and clarification. Full UI acceptance pending |
+| AS-04 | P0 | Partial | T05,T06,T18 | Plans, checkpoints, bounded recovery and reports |
+| AS-05 | P0/P1/P2 | Partial | T07,T08,T09,T30 | Scoped files and Linux sandbox. Windows isolation and browser remain |
+| AS-06 | P0/P1 | Partial | T10,T28,T29 | Built-in tools, local MCP and opt-in HTTPS. Remote connectors remain |
+| AS-07 | P0 | Partial | T11,T12 | Scoped memory and document grants. Full acceptance pending |
+| AS-08 | P0/P1 | Partial | T13 | Bounded sequential delegation. Full graph acceptance pending |
+| AS-09 | P0/P1 | Partial | T14,T33 | Reviewed skills, packages and fixtures. Broader fixture acceptance pending |
+| AS-10 | P0/P1 | Partial | T15,T16,T31 | Local routines, deduplication and reviewed suggestions |
+| AS-11 | P0 | Partial | T17,T18,T28 | Bound approvals, policies and effect recovery. Host isolation and eject matrix pending |
+| AS-12 | P0/P1/P2 | Partial | T19,T20,T35 | Text, structured and source artifacts. Office and Pages remain |
+| AS-13 | P0/P1/P2 | Partial | T21,T34 | Text, vision and accessibility controls. Speech and full accessibility audit remain |
+| AS-14 | P0/P2 | Partial | T22,T32 | Opt-in scheduler, tray, local inbox and native notifications where supported |
+| AS-15 | P1 | Planned | T23,T29,T30 | Vault and provider sign-in remain |
+| AS-16 | P0 | Partial | T24,T25 | Migration, backup and recovery checks. Physical media and host matrix remain |
+| AS-17 | P1/P2 | Partial | T26,T35 | Local starter roles and skill packages. Signed agent templates and teams remain |
+| AS-18 | P0 | Partial | T27,T36 | Local audit, doctor and redacted diagnostics. Full acceptance pending |
 
 ## Record after each task
 
