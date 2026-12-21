@@ -23,7 +23,7 @@ Status as of 21 December 2026. This is an alpha implementation. **The P0 release
 | AS-15 | Planned | P1 vault and sign-in are not implemented. |
 | AS-16 | Partial | Additive migration, backup, local storage and locks. Desktop removal preparation added. Full backups include portable Asuras workspaces and MCP scripts with checksums. Restore revokes host grants and approvals, disables routines and network access, and interrupts active runs. Physical Windows/Linux, USB/SD, GPU and safe-removal validation remain. |
 | AS-17 | Partial | Editable bundled starter roles. Signed template packages and teams remain P1/P2. |
-| AS-18 | Partial | Local events, doctor, run inspection and recovery controls. Paginated redacted audit export, aggregate support diagnostics and reviewed telemetry retention added. Full diagnostics acceptance remains. |
+| AS-18 | Partial | Local events, doctor, run inspection and recovery controls. Startup recovery checks OS run locks before interrupting abandoned runs or marking dispatched effects uncertain. Paginated redacted audit export, aggregate support diagnostics and reviewed telemetry retention added. Full diagnostics acceptance remains. |
 
 ## Acceptance evidence
 

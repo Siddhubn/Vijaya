@@ -498,6 +498,9 @@ pub async fn serve(root: PortableRoot, port: Option<u16>) -> Result<()> {
         .open(root.path.join("state/daemon.lock"))?;
     lock.try_lock()
         .map_err(|_| anyhow::anyhow!("Another daemon is running"))?;
+    if let Err(error) = crate::asuras::recover_abandoned(&root) {
+        tracing::warn!("Asuras startup recovery unavailable: {error}");
+    }
     let token_path = root.path.join("state/api-token");
     crate::storage::atomic_write(&token_path, app.token.as_bytes())?;
     #[cfg(unix)]
