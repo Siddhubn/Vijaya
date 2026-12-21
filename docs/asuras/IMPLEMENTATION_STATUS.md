@@ -21,7 +21,7 @@ Status as of 21 December 2026. This is an alpha implementation. **The P0 release
 | AS-13 | Partial | Text and local vision chat inputs, labeled desktop controls. Keyboard skip navigation, responsive layout, reduced motion and forced-color styles added. Full accessibility audit and local speech are outstanding. |
 | AS-14 | Partial | Opt-in desktop scheduler and local inbox. Configurable time-zone quiet hours suppress the unread attention badge while retaining inbox entries. No always-on service or external channels. |
 | AS-15 | Planned | P1 vault and sign-in are not implemented. |
-| AS-16 | Partial | Additive migration, backup, local storage and locks. Desktop removal preparation added. Physical Windows/Linux, USB/SD, GPU and safe-removal validation remain. |
+| AS-16 | Partial | Additive migration, backup, local storage and locks. Desktop removal preparation added. Full backups include portable Asuras workspaces and MCP scripts with checksums. Restore revokes host grants and approvals, disables routines and network access, and interrupts active runs. Physical Windows/Linux, USB/SD, GPU and safe-removal validation remain. |
 | AS-17 | Partial | Editable bundled starter roles. Signed template packages and teams remain P1/P2. |
 | AS-18 | Partial | Local events, doctor, run inspection and recovery controls. Paginated redacted audit export, aggregate support diagnostics and reviewed telemetry retention added. Full diagnostics acceptance remains. |
 
@@ -81,3 +81,7 @@ The isolated Python round trip passed on the Linux test host. To run it on a com
 Synthetic Python unit tests, Git status/diff/log and PDF extraction passed with bubblewrap on the Linux test host. Run `cargo test -p vijaya-core isolation_tests -- --ignored` on a compatible Linux host with Git and pdftotext installed. These tests require working user namespaces. Git reads mask repository configuration inside the sandbox.
 
 The isolated Python security fixture also verified that a host temporary file and a host loopback listener were inaccessible. This fixture covers those specific boundaries and does not certify every OS isolation property.
+
+## Portable backup recovery
+
+Full backup archives include a checksum manifest for Asuras artifacts, portable workspaces and local MCP scripts. Restore verifies the manifest and database references before enabling the restored installation. Restored host grants and approvals are revoked, routines and network access are disabled, and dispatched effects remain uncertain for review. Legacy version 1 archives lack the new manifest.

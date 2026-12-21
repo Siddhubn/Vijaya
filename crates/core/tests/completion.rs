@@ -90,6 +90,84 @@ fn identity_recovery_rejects_a_different_drive() {
 }
 
 #[test]
+fn full_restore_preserves_asura_files_and_revokes_live_authority() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = PortableRoot::open(tmp.path().join("drive")).unwrap();
+    let store = Store::open(&root).unwrap();
+    store.conn.execute_batch("
+        INSERT INTO asura_agents(id,name,description,avatar,status,is_primary,revision,created_at,updated_at) VALUES ('a','Agent','','spark','active',0,1,'t','t');
+        INSERT INTO asura_resources(id,agent_id,host,path,revoked,created_at,identity) VALUES ('r','a','host','/old/path',0,'t','identity');
+        INSERT INTO asura_tasks(id,agent_id,objective,request_key,request_digest,resources_json,delegates_json,urls_json,documents_json,skill_id,mode,created_at) VALUES ('task','a','Goal',NULL,'digest','[]','[]','[]','[]',NULL,'live','t');
+        INSERT INTO asura_runs(id,task_id,profile_revision,status,created_at,updated_at) VALUES ('run','task',1,'running','t','t');
+        INSERT INTO asura_approvals VALUES ('approval','run','a','{}','hash','nonce','approved','z','t');
+        INSERT INTO asura_effects VALUES ('effect','run','hash','dispatched',NULL,'t');
+        INSERT INTO asura_routines(id,agent_id,name,objective,kind,interval_seconds,enabled,next_due,created_at)
+          VALUES ('routine','a','Routine','Goal','interval',60,1,0,'t');
+        INSERT INTO settings VALUES ('asuras.background','true','portable');
+    ").unwrap();
+    for (dir, file) in [
+        ("asura-workspaces/a", "notes.txt"),
+        ("asura-mcp", "server.py"),
+        ("asura-artifacts", "report.md"),
+    ] {
+        let path = root.path.join("state").join(dir);
+        fs::create_dir_all(&path).unwrap();
+        fs::write(path.join(file), "fixture").unwrap();
+    }
+    let archive = tmp.path().join("full.zip");
+    backup::export(&root, &archive, ExportKind::Full).unwrap();
+    let destination = tmp.path().join("restored");
+    backup::restore(&archive, &destination).unwrap();
+    let restored = PortableRoot::existing(&destination).unwrap();
+    for file in [
+        "state/asura-workspaces/a/notes.txt",
+        "state/asura-mcp/server.py",
+        "state/asura-artifacts/report.md",
+    ] {
+        assert_eq!(
+            fs::read_to_string(destination.join(file)).unwrap(),
+            "fixture"
+        );
+    }
+    let db = Store::open(&restored).unwrap();
+    let value = |sql: &str| -> String { db.conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+    assert_eq!(
+        value("SELECT CAST(revoked AS TEXT) FROM asura_resources"),
+        "1"
+    );
+    assert_eq!(
+        value("SELECT CAST(enabled AS TEXT) FROM asura_routines"),
+        "0"
+    );
+    assert_eq!(value("SELECT status FROM asura_runs"), "interrupted");
+    assert_eq!(value("SELECT state FROM asura_approvals"), "denied");
+    assert_eq!(value("SELECT state FROM asura_effects"), "uncertain");
+    assert_eq!(
+        db.setting("asuras.background").unwrap().as_deref(),
+        Some("false")
+    );
+    let tampered = tmp.path().join("tampered.zip");
+    let mut source = zip::ZipArchive::new(fs::File::open(archive).unwrap()).unwrap();
+    let mut out = zip::ZipWriter::new(fs::File::create(&tampered).unwrap());
+    for i in 0..source.len() {
+        let mut entry = source.by_index(i).unwrap();
+        let name = entry.name().to_owned();
+        let mut bytes = Vec::new();
+        entry.read_to_end(&mut bytes).unwrap();
+        if name == "state/asura-workspaces/a/notes.txt" {
+            bytes = b"changed".to_vec();
+        }
+        out.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        out.write_all(&bytes).unwrap();
+    }
+    out.finish().unwrap();
+    let bad_destination = tmp.path().join("bad-restore");
+    assert!(backup::restore(&tampered, &bad_destination).is_err());
+    assert!(!bad_destination.exists());
+}
+
+#[test]
 fn developer_context_skips_secrets_and_build_outputs() {
     let tmp = tempfile::tempdir().unwrap();
     fs::write(tmp.path().join("main.rs"), "fn main() {}").unwrap();
