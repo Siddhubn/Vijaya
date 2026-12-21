@@ -557,6 +557,8 @@ fn skill(s: &Store, v: &Value) -> Result<Value> {
     profile(s, agent)?;
     let name = field(v, "name", 100)?;
     let body = field(v, "body", MAX_TEXT)?;
+    reject_secrets(name)?;
+    reject_secrets(body)?;
     let rev: i64 = s.conn.query_row(
         "SELECT coalesce(max(revision),0)+1 FROM asura_skills WHERE agent_id=?1 AND name=?2",
         params![agent, name],
@@ -1171,14 +1173,20 @@ pub async fn dispatch(root: &PortableRoot, rt: &Runtime, op: &str, v: Value) -> 
         "skill.export"=>{
             let sid=field(&v,"id",100)?;
             let (name,body):(String,String)=s.conn.query_row("SELECT name,body FROM asura_skills WHERE id=?1 AND status='approved'",[sid],|r|Ok((r.get(0)?,r.get(1)?)))?;
-            let manifest=json!({"schema":"asuras.skill-package/v1","name":name,"license":"User provided","procedure":validate_skill_body(&body)?});
+            let procedure=validate_skill_body(&body)?;
+            let license=procedure["license"].as_str().unwrap_or("User provided");
+            let manifest=json!({"schema":"asuras.skill-package/v1","name":name,"license":license,"procedure":procedure});
             Ok(json!({"sha256":digest(&serde_json::to_vec(&manifest)?),"manifest":manifest}))
         },
         "skill.import"=>{
             ensure!(v["confirm"]==true,"Review imported procedure first");
             let manifest=&v["manifest"];
             ensure!(manifest["schema"]=="asuras.skill-package/v1" && digest(&serde_json::to_vec(manifest)?)==field(&v,"sha256",64)?,"Invalid skill package");
-            let body=serde_json::to_string(&manifest["procedure"])?;validate_skill_body(&body)?;
+            let license=field(manifest,"license",100)?;reject_secrets(license)?;
+            let mut procedure=manifest["procedure"].clone();
+            ensure!(procedure.is_object(),"Invalid procedure");
+            procedure["license"]=json!(license);
+            let body=serde_json::to_string(&procedure)?;validate_skill_body(&body)?;
             skill(&s,&json!({"agent_id":field(&v,"agent_id",100)?,"name":field(manifest,"name",100)?,"body":body}))
         },
         "skill.list"=>{let agent=field(&v,"agent_id",100)?;rows(&s,"SELECT * FROM asura_skills WHERE agent_id=?1 ORDER BY name,revision DESC LIMIT 100",&[&agent])},
@@ -1889,6 +1897,48 @@ mod tests {
         )
         .await;
         assert!(diff["diff"].as_str().unwrap().contains("count"));
+    }
+    #[tokio::test]
+    async fn skill_packages_preserve_license_and_require_review() {
+        let (_tmp, root, rt) = setup();
+        call(&root, &rt, "enable", json!({"enabled":true,"confirm":true})).await;
+        let a = agent(&root, &rt, "Writer").await;
+        let body=json!({"schema":"asuras.skill/v1","license":"MIT","instructions":"Summarize notes","required_tools":["fs.read_text"]}).to_string();
+        let draft = call(
+            &root,
+            &rt,
+            "skill.create",
+            json!({"agent_id":a,"name":"Summary","body":body}),
+        )
+        .await;
+        call(&root, &rt, "skill.test", json!({"id":draft["id"]})).await;
+        call(
+            &root,
+            &rt,
+            "skill.approve",
+            json!({"id":draft["id"],"confirm":true}),
+        )
+        .await;
+        let package = call(&root, &rt, "skill.export", json!({"id":draft["id"]})).await;
+        assert_eq!(package["manifest"]["license"], "MIT");
+        let imported=call(&root,&rt,"skill.import",json!({"agent_id":a,"manifest":package["manifest"],"sha256":package["sha256"],"confirm":true})).await;
+        assert_eq!(imported["status"], "draft");
+        assert!(dispatch(
+            &root,
+            &rt,
+            "skill.import",
+            json!({"agent_id":a,"manifest":package["manifest"],"sha256":"wrong","confirm":true})
+        )
+        .await
+        .is_err());
+        assert!(dispatch(
+            &root,
+            &rt,
+            "skill.create",
+            json!({"agent_id":a,"name":"Bad","body":"password=secret"})
+        )
+        .await
+        .is_err());
     }
     #[tokio::test]
     async fn text_and_code_artifacts_preserve_file_extensions() {

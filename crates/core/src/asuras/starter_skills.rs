@@ -21,7 +21,7 @@ pub(super) fn list() -> Value {
         } else if tools.contains(&"fs.read_text") {
             json!({"tool":"fs.read_text","args":{"text":"sample note"},"expected":"sample note"})
         } else { Value::Null };
-        let mut manifest=json!({"schema":"asuras.skill/v1","instructions":instructions,"required_tools":tools,
+        let mut manifest=json!({"schema":"asuras.skill/v1","license":"MIT","instructions":instructions,"required_tools":tools,
             "inputs":["Explicitly selected source or task inputs"],"outputs":["Reviewable report"],
             "limits":{"max_steps":8}});
         if !fixture.is_null() {manifest["fixtures"]=json!([fixture]);}
