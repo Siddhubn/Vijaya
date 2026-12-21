@@ -1,6 +1,6 @@
-# Asuras in Vijaya 2
+# Asuras in Vijaya
 
-Asuras are local agents with separate profiles, conversations and reviewed memory. They share Vijaya's installed model runtime. This branch is a **2.0 alpha**. The [implementation ledger](IMPLEMENTATION_STATUS.md) records remaining work and verification limits.
+Asuras are local agents with separate profiles, conversations and reviewed memory. They share Vijaya's installed model runtime. This build is the **v1.9.0 preview** for testing toward v2.0.0. The [implementation ledger](IMPLEMENTATION_STATUS.md) records remaining work and verification limits.
 
 The [Asuras context pack](context-pack/README.md) is included here. Its [PRD](context-pack/asuras/00_ASURAS_V2_PRD.md) defines P0 for 2.0, P1 for 2.1 and conditional P2 for 2.2 and later. The original V1 baseline is preserved. The V2 status tracker records implementation progress.
 
@@ -116,3 +116,12 @@ Run the opt-in evaluation with an installed local model and runtime. It creates 
 ```
 
 An optional `model` field selects an installed variant ID. The JSON result identifies the model checksum, host, runtime configuration, per-case outcome and timing. Ten normal cases and the injection case use local inference for reporting. The remaining cases exercise deterministic services, policy checks and simulated faults. Review failures and physical-host evidence separately. The benchmark result alone does not certify a stable release.
+
+
+## Pages, templates and connections
+
+Use Pages to create agent-private documents with immutable revisions, comments, artifact refresh and Markdown copying. Edit the validated block data in the desktop. Pages can contain headings, paragraphs, code, checklists, tables, charts and status entries.
+
+Use Templates to export an agent profile and selected approved procedures as a portable JSON package. Import creates a new agent and draft procedures for review. Packages include checksums and license metadata. Checksums establish integrity, not publisher identity. Credentials, conversations, memory, grants and routines are excluded.
+
+In Connections, create a vault with a passphrase of at least 12 characters. Keep it safe because it cannot be recovered. Save a fine-grained GitHub token under `github` with read-only Issues permission for the intended repositories. Enable online Asuras access, then authorize each owner/name explicitly. Issue reads are user initiated and are not available to the model as a task tool. GitHub OAuth is not implemented. The vault unlock is limited to the desktop process and expires after inactivity. Full backups contain the encrypted vault. Restore disables network access and revokes repository grants.

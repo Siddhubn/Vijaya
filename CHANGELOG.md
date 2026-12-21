@@ -2,15 +2,14 @@
 
 All notable changes to Vijaya are documented here. Versions follow Semantic Versioning.
 
-## 2.0.0-alpha.1 — Asuras preview
+## [1.9.0](https://github.com/Siddhubn/Vijaya/releases/tag/v1.9.0) — Asuras Preview
 
-- Add local agent profiles, chat and bounded task execution.
-- Add scoped workspace tools, reviewed approvals, artifacts and memory.
-- Add skills, sequential delegation, opt-in routines and local notifications.
-- Add desktop, CLI and authenticated API controls.
-- Keep Asuras disabled by default. P0 release acceptance remains open.
-
-See the [implementation ledger](docs/asuras/IMPLEMENTATION_STATUS.md).
+- Add optional local agents, scoped tasks, reviewed approvals, memory, skills, delegation and routines.
+- Add revisioned local Pages with comments, artifact refresh and Markdown export.
+- Add portable agent templates with permission review and checksum validation.
+- Add an encrypted portable credential vault and opt-in, repository-scoped GitHub issue reads.
+- Preserve local-first defaults and provide desktop, CLI and authenticated API controls where available.
+- Reserve 1.9.1–1.9.9 for fixes identified during preview testing. See the [release notes](docs/releases/v1.9.0.md) for limits and the v2.0.0 roadmap.
 
 ## [1.0.0](https://github.com/Siddhubn/Vijaya/releases/tag/v1.0.0)
 

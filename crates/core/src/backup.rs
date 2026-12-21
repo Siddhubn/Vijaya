@@ -114,6 +114,9 @@ fn asura_tree(
 }
 
 fn asura_file(name: &str) -> bool {
+    if name == "state/asura-vault.json" {
+        return true;
+    }
     [
         "state/asura-artifacts/",
         "state/asura-workspaces/",
@@ -261,6 +264,7 @@ pub fn export(root: &PortableRoot, destination: &Path, kind: ExportKind) -> Resu
                 "state/asura-artifacts",
                 "state/asura-workspaces",
                 "state/asura-mcp",
+                "state/asura-vault.json",
             ] {
                 asura_tree(&mut zip, &root.path, &root.path.join(dir), &mut manifest)?;
             }
@@ -442,6 +446,10 @@ pub fn restore(archive: &Path, destination: &Path) -> Result<()> {
         tx.execute("UPDATE asura_custom_tools SET status='draft',test_result=NULL WHERE base_tool='mcp.call' AND status IN ('approved','tested')", [])?;
         tx.execute("INSERT INTO settings VALUES ('asuras.background','false','portable') ON CONFLICT(key) DO UPDATE SET value='false'", [])?;
         tx.execute("INSERT INTO settings VALUES ('asuras.network','false','portable') ON CONFLICT(key) DO UPDATE SET value='false'", [])?;
+        tx.execute(
+            "DELETE FROM settings WHERE key='asuras.github.repositories'",
+            [],
+        )?;
         tx.execute(
             "INSERT INTO asura_events(kind,payload,created_at) VALUES ('backup.restored','{}',?1)",
             [crate::store::now()],
