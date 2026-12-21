@@ -7,7 +7,7 @@ use std::{
         Arc, Mutex,
     },
 };
-use tauri::{Emitter, State};
+use tauri::{Emitter, Manager, State};
 use vijaya_core::{config::Config, hardware, rag, registry, PortableRoot, Runtime, Store};
 
 struct Desktop {
@@ -18,6 +18,35 @@ struct Desktop {
     stopping: Arc<AtomicBool>,
     lease: Arc<Mutex<Option<std::fs::File>>>,
     admission: Arc<tokio::sync::RwLock<()>>,
+}
+
+fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
+    let Some(icon) = app.default_window_icon().cloned() else { return Ok(()) };
+    let show = tauri::menu::MenuItem::with_id(app, "show-vijaya", "Show Vijaya", true, None::<&str>)?;
+    let stop = tauri::menu::MenuItem::with_id(app, "stop-asuras", "Stop Asuras and routines", true, None::<&str>)?;
+    let menu = tauri::menu::Menu::with_items(app, &[&show, &stop])?;
+    tauri::tray::TrayIconBuilder::new().icon(icon).tooltip("Vijaya")
+        .menu(&menu).on_menu_event(|app, event| match event.id().as_ref() {
+            "show-vijaya" => {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                }
+            }
+            "stop-asuras" => {
+                let state = app.state::<Desktop>();
+                if state.stopping.load(Ordering::SeqCst) { return; }
+                let root = state.root.clone();
+                let runtime = state.runtime.clone();
+                let handle = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let result = vijaya_core::asuras::dispatch(&root, &runtime, "stop-all", json!({"confirm":true})).await;
+                    let _ = handle.emit("asuras-stop-result", json!({"ok":result.is_ok()}));
+                });
+            }
+            _ => {}
+        }).build(app)?;
+    Ok(())
 }
 #[tauri::command]
 async fn perform(
@@ -210,6 +239,9 @@ fn main() {
             admission,
         })
         .setup(move |app| {
+            if let Err(error) = setup_tray(app) {
+                eprintln!("System tray unavailable: {error}");
+            }
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 loop {

@@ -54,6 +54,7 @@ function App(){
  const [backupPath,setBackupPath]=useState(''),[backupKind,setBackupKind]=useState('full'),[restorePath,setRestorePath]=useState(''),[restoreDest,setRestoreDest]=useState('');
  const [connected,setConnected]=useState(true);
  useEffect(()=>{let off:(()=>void)|undefined;void listen('chat-interrupted',()=>setNotice('Generation stopped or was interrupted. The partial reply was saved.')).then(f=>{off=f});return ()=>off?.()},[]);
+ useEffect(()=>{let off:(()=>void)|undefined;void listen<{ok:boolean}>('asuras-stop-result',e=>{if(e.payload.ok)setNotice('Asuras stopped and routines disabled.');else setError('Asuras could not be stopped. Open Asuras to review its status.')}).then(f=>{off=f});return ()=>off?.()},[]);
  useEffect(()=>{let off:(()=>void)|undefined;void listen<{connected:boolean}>('storage-state',e=>setConnected(e.payload.connected)).then(f=>{off=f});return ()=>off?.()},[]);
  async function copyText(text:string){try{await navigator.clipboard.writeText(text);setNotice('Copied to clipboard.')}catch{setError('Clipboard is unavailable in this browser.')}}
  async function regenerate(){if(!cid||busy)return;const old=messages;setMessages(m=>m.slice(0,-1));await task(async()=>{try{await call('regenerate',{model,conversation_id:cid,knowledge,developer_context:devContext||undefined})}catch(e){setMessages(old);throw e}})}
