@@ -580,11 +580,12 @@ fn validate_skill_body(body: &str) -> Result<Value> {
 }
 fn memory_review(s: &Store, v: &Value, op: &str) -> Result<Value> {
     let mid = field(v, "id", 100)?;
-    let (agent, body, source, status): (String, String, String, String) = s.conn.query_row(
-        "SELECT agent_id,body,source,status FROM asura_memory WHERE id=?1",
-        [mid],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-    )?;
+    let (agent, source, status, expiry): (String, String, String, Option<String>) =
+        s.conn.query_row(
+            "SELECT agent_id,source,status,expires_at FROM asura_memory WHERE id=?1",
+            [mid],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )?;
     ensure!(v["confirm"] == true, "Review memory change first");
     match op {
         "memory.approve" | "memory.reject" => {
@@ -613,12 +614,20 @@ fn memory_review(s: &Store, v: &Value, op: &str) -> Result<Value> {
                 "UPDATE asura_memory SET status='superseded' WHERE id=?1",
                 [mid],
             )?;
-            tx.execute("INSERT INTO asura_memory(id,agent_id,body,source,status,created_at,supersedes) VALUES (?1,?2,?3,?4,'approved',?5,?6)",params![id(),agent,replacement,source,now(),mid])?;
+            let replacement_id = id();
+            tx.execute("INSERT INTO asura_memory(id,agent_id,body,source,status,created_at,supersedes,expires_at) VALUES (?1,?2,?3,?4,'approved',?5,?6,?7)",params![replacement_id,agent,replacement,source,now(),mid,expiry])?;
             tx.commit()?;
+            event(
+                s,
+                None,
+                Some(&agent),
+                "memory.corrected",
+                json!({"id":replacement_id,"supersedes":mid}),
+            )?;
+            return Ok(json!({"ok":true,"id":replacement_id}));
         }
         _ => bail!("Unknown memory operation"),
     }
-    let _ = body;
     event(s, None, Some(&agent), op, json!({"id":mid}))?;
     Ok(json!({"ok":true}))
 }
@@ -1413,6 +1422,52 @@ mod tests {
             .as_str()
             .unwrap()
             .into()
+    }
+    #[tokio::test]
+    async fn corrected_memory_preserves_expiry_and_provenance() {
+        let (_tmp, root, rt) = setup();
+        call(&root, &rt, "enable", json!({"enabled":true,"confirm":true})).await;
+        let agent = agent(&root, &rt, "Memory").await;
+        let original = call(
+            &root,
+            &rt,
+            "memory.add",
+            json!({
+                "agent_id":agent,"body":"Original fact","source":"User",
+                "expires_at":"2099-01-01T00:00:00Z","confirm":true
+            }),
+        )
+        .await;
+        let corrected = call(
+            &root,
+            &rt,
+            "memory.correct",
+            json!({
+                "id":original["id"],"body":"Corrected fact","confirm":true
+            }),
+        )
+        .await;
+        let s = Store::open(&root).unwrap();
+        let record: (String, String, String) = s
+            .conn
+            .query_row(
+                "SELECT source,expires_at,supersedes FROM asura_memory WHERE id=?1",
+                [corrected["id"].as_str().unwrap()],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(record.0, "User");
+        assert_eq!(record.1, "2099-01-01T00:00:00+00:00");
+        assert_eq!(record.2, original["id"].as_str().unwrap());
+        let memory = memories(&s, &agent).unwrap();
+        assert_eq!(memory.as_array().unwrap().len(), 1);
+        engine::memory_context_event(&s, None, &agent, &memory).unwrap();
+        let payload: String = s.conn.query_row(
+            "SELECT payload FROM asura_events WHERE kind='memory.context_supplied' ORDER BY seq DESC LIMIT 1",
+            [], |r| r.get(0)
+        ).unwrap();
+        assert!(payload.contains(corrected["id"].as_str().unwrap()));
+        assert!(!payload.contains("Corrected fact"));
     }
     #[tokio::test]
     async fn shared_memory_requires_explicit_grants_and_audit_is_redacted() {
