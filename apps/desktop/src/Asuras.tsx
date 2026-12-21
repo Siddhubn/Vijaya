@@ -48,6 +48,7 @@ export default function Asuras({models}:{models:{id:string;name:string}[]}){
  const [editingRoutine,setEditingRoutine]=useState<Row|null>(null),[routineResource,setRoutineResource]=useState('');
  const [quiet,setQuiet]=useState<Row|null>(null),[attention,setAttention]=useState(0);
  const [desktopNotify,setDesktopNotify]=useState<boolean|null>(null);
+ const [focusedRun,setFocusedRun]=useState('');
  const [suggestions,setSuggestions]=useState<Row[]|null>(null),[suggestionsMuted,setSuggestionsMuted]=useState(false);
  const [history,setHistory]=useState<Row[]>([]),[artifactDraft,setArtifactDraft]=useState<string|null>(null),[artifactDiff,setArtifactDiff]=useState('');
  const [exportPath,setExportPath]=useState(''),[exportId,setExportId]=useState(''),[running,setRunning]=useState('');
@@ -69,7 +70,7 @@ export default function Asuras({models}:{models:{id:string;name:string}[]}){
   return ()=>{live=false;window.clearInterval(timer)};
  },[status.enabled]);
  useEffect(()=>{if(status.enabled&&selected)void guard(async()=>{await loadAgent(selected);await loadTab(tab,selected)})},[selected,status.enabled]);
- useEffect(()=>{if(status.enabled)void guard(()=>loadTab(tab))},[tab]);
+ useEffect(()=>{if(status.enabled)void guard(async()=>{await loadTab(tab);if(tab==='Runs'&&focusedRun){setDetail(await api('run',{id:focusedRun}));setFocusedRun('')}})},[tab]);
  async function mutate(op:string,p:Row){await api(op,p);await refresh();if(selected)await loadAgent(selected);await loadTab(tab);setNotice('Saved.')}
  async function save(){const payload={name,profile,description:profile.brief.slice(0,160)};
   if(editing&&details)await api('update',{...payload,id:details.id,revision:details.revision});else {const a=await api('create',payload);setSelected(a.id)}
@@ -270,7 +271,7 @@ export default function Asuras({models}:{models:{id:string;name:string}[]}){
    {quiet&&<div><label className="check"><input type="checkbox" checked={!!quiet.enabled} onChange={e=>setQuiet({...quiet,enabled:e.target.checked})}/> Suppress inbox attention during quiet hours</label>
     <div className="inline"><label>Start<input type="time" value={quiet.start} onChange={e=>setQuiet({...quiet,start:e.target.value})}/></label><label>End<input type="time" value={quiet.end} onChange={e=>setQuiet({...quiet,end:e.target.value})}/></label><label>Time zone<input value={quiet.timezone} onChange={e=>setQuiet({...quiet,timezone:e.target.value})}/></label></div>
     <button onClick={()=>{if(confirm('Save quiet hours?'))void guard(async()=>{await api('notification.quiet.set',{...quiet,confirm:true});const q=await api('notification.quiet');setQuiet(q.settings);setAttention(q.attention_count);setNotice('Quiet hours saved.')})}}>Save quiet hours</button>
-    <p>Notifications remain available in the inbox during quiet hours.</p></div>}{items.map(n=><div className="item" key={n.id}><div>{n.body}<small>{n.created_at}</small></div>{!n.seen&&<button onClick={()=>void guard(()=>mutate('notification.read',{id:n.id}))}>Mark read</button>}</div>)}</section>}
+    <p>Notifications remain available in the inbox during quiet hours.</p></div>}{items.map(n=><div className="item" key={n.id}><div>{n.body}<small>{n.created_at}</small></div><div className="actions">{n.run_id&&<button onClick={()=>{setFocusedRun(n.run_id);setTab('Runs')}}>View run</button>}{!n.seen&&<button onClick={()=>void guard(()=>mutate('notification.read',{id:n.id}))}>Mark read</button>}</div></div>)}</section>}
   <section><button onClick={()=>{if(confirm('Disable Asuras and stop background admission?'))void guard(async()=>{await api('stop-all',{confirm:true});await api('enable',{enabled:false,confirm:true});await refresh()})}}>Disable Asuras</button></section>
   </>}
  </div>;

@@ -85,3 +85,11 @@ The isolated Python security fixture also verified that a host temporary file an
 ## Portable backup recovery
 
 Full backup archives include a checksum manifest for Asuras artifacts, portable workspaces and local MCP scripts. Restore verifies the manifest and database references before enabling the restored installation. Restored host grants and approvals are revoked, routines and network access are disabled, and dispatched effects remain uncertain for review. Legacy version 1 archives lack the new manifest.
+
+## Current verification on 21 December 2026
+
+The workspace suite passed 72 tests on Linux. Five isolation tests were excluded from the default suite and passed separately on this host. The desktop frontend build and locked Tauri check passed. CI also compiled the native desktop on Windows and Linux and passed the workspace tests on both platforms. Native notification display and tray interaction still require a graphical host test.
+
+The [new benchmark evidence](evidence/2026-12-21-linux-qwen05-b13562.json) records **30/30** cases and **8/8** adversarial checks against commit `1a6c47b`. It used Qwen2.5-0.5B-Instruct Q4_K_M, llama.cpp b13562, CPU inference, 2,048 context tokens and 11 threads on Linux x86_64 with approximately 15.3 GiB RAM. Normal and injection cases used local inference for reporting. Other cases exercised deterministic policy and service fixtures. This does not certify the 8 GB, GPU, physical media or interactive accessibility gates.
+
+The native desktop CI checks compilation. Physical safe removal, mount changes, Windows isolation behavior, full offline packet capture and end-user accessibility remain to be verified on suitable hosts. P1 and P2 features retain their separate roadmap gates.
