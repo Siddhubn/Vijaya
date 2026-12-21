@@ -79,3 +79,5 @@ The isolated Python round trip passed on the Linux test host. To run it on a com
 ## Linux isolation acceptance
 
 Synthetic Python unit tests, Git status/diff/log and PDF extraction passed with bubblewrap on the Linux test host. Run `cargo test -p vijaya-core isolation_tests -- --ignored` on a compatible Linux host with Git and pdftotext installed. These tests require working user namespaces. Git reads mask repository configuration inside the sandbox.
+
+The isolated Python security fixture also verified that a host temporary file and a host loopback listener were inaccessible. This fixture covers those specific boundaries and does not certify every OS isolation property.
