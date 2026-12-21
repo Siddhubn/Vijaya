@@ -29,6 +29,7 @@ export default function Asuras({models}:{models:{id:string;name:string}[]}){
  const [body,setBody]=useState(''),[source,setSource]=useState('User reviewed'),[itemName,setItemName]=useState(''),[kind,setKind]=useState('interval'),[seconds,setSeconds]=useState(3600);
  const [availableArtifacts,setAvailableArtifacts]=useState<Row[]>([]),[taskArtifacts,setTaskArtifacts]=useState<string[]>([]);
  const [customTools,setCustomTools]=useState<Row[]>([]),[taskTools,setTaskTools]=useState<string[]>([]);
+ const [toolPolicy,setToolPolicy]=useState<Row|null>(null),[policyTools,setPolicyTools]=useState<string[]>([]);
  const [mcpPath,setMcpPath]=useState(''),[mcpPreview,setMcpPreview]=useState<Row|null>(null),[mcpInspection,setMcpInspection]=useState<Row|null>(null),[mcpTools,setMcpTools]=useState<Row[]>([]);
  const [toolName,setToolName]=useState(''),[toolBase,setToolBase]=useState('fs.stat'),[toolDescription,setToolDescription]=useState(''),[toolFixture,setToolFixture]=useState('{"args":{"text":"hello"},"expected":5}');
  const [pruneBefore,setPruneBefore]=useState(()=>new Date(Date.now()-30*86400000).toISOString()),[prunePreview,setPrunePreview]=useState<Row|null>(null);
@@ -55,6 +56,7 @@ export default function Asuras({models}:{models:{id:string;name:string}[]}){
   if(ops[t]&&(!['Memory','Skills'].includes(t)||id))setItems(await api(ops[t],{agent_id:id}));
   if(t==='Memory'&&id)setShared(await api('shared-memory.list',{agent_id:id}));
   if(t==='Audit')setAudit(await api('audit.export',{after:0}));
+  if(t==='Tools'){setToolPolicy(null);if(id&&agents.some(a=>a.id===id&&a.status==='active')){setToolPolicy(await api('policy.get',{agent_id:id}));setPolicyTools([...(await api('tools.list')).map((x:Row)=>x.name),'fs.apply','artifact.export','test.run'])}}
  }
  useEffect(()=>{void guard(refresh)},[]);
  useEffect(()=>{if(!status.enabled)return;let live=true;
@@ -174,6 +176,12 @@ export default function Asuras({models}:{models:{id:string;name:string}[]}){
    {shared.map(m=><div className="item" key={m.id}><div>{m.body}<small>{m.source}{m.expires_at?' · Expires '+m.expires_at:''}</small></div>
     <button onClick={()=>{if(confirm('Change access for this agent?'))void guard(()=>mutate(m.granted?'shared-memory.revoke':'shared-memory.grant',{id:m.id,agent_id:selected,confirm:true}))}}>{m.granted?'Revoke access':'Grant access'}</button>
     <button onClick={()=>{if(confirm('Remove this fact for all agents?'))void guard(()=>mutate('shared-memory.forget',{id:m.id,confirm:true}))}}>Forget</button></div>)}
+  </section>}
+  {tab==='Tools'&&selected&&toolPolicy&&<section><h3>Tool restrictions</h3>
+   <p>Block individual tools for this agent. Built-in approval requirements always remain in force.</p>
+   {policyTools.filter(t=>t!=='user.clarify').map(t=><label className="check" key={t}><input type="checkbox" checked={toolPolicy.denied.includes(t)} onChange={e=>setToolPolicy({...toolPolicy,denied:e.target.checked?[...toolPolicy.denied,t]:toolPolicy.denied.filter((x:string)=>x!==t)})}/> Block {t}</label>)}
+   <button onClick={()=>{if(confirm('Save tool restrictions? Existing effect approvals will need to be requested again.'))void guard(async()=>{setToolPolicy(await api('policy.set',{agent_id:selected,expected_revision:toolPolicy.revision,denied:toolPolicy.denied,confirm:true}));setNotice('Tool restrictions saved.')})}}>Save restrictions</button>
+   <button onClick={()=>void guard(async()=>setToolPolicy(await api('policy.get',{agent_id:selected})))}>Reload restrictions</button>
   </section>}
   {tab==='Tools'&&selected&&<section><h3>Custom tools</h3>
    <p>Define a reviewed tool using an existing read-only operation. Each revision needs a synthetic fixture and approval.</p>

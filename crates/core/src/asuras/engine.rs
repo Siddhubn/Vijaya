@@ -324,6 +324,7 @@ pub(super) fn validate_plan(
     let mut children = 0;
     for step in &plan.steps {
         ensure!(tools::NAMES.contains(&step.tool.as_str()), "Unknown tool");
+        policy::check(s, agent, &step.tool)?;
         ensure!(
             !step.key.is_empty()
                 && step.key.len() <= 40
@@ -951,6 +952,7 @@ pub(super) async fn execute_with(
             if let Some(first)=plan.steps.first() {
                 let failure={
                     let s=Store::open(root)?;
+                    policy::check(&s,&agent,&first.tool)?;
                     if ["fs.list","fs.read_text","fs.stat","fs.checksum","fs.search","fs.search_text","csv.inspect"].contains(&first.tool.as_str()) {
                         budget::charge(&s,run)?;
                     }
@@ -1003,7 +1005,11 @@ pub(super) async fn execute_with(
                 observations.push(json!({"step":step.key,"tool":step.tool,"result":serde_json::from_str::<Value>(&raw)?}));
                 continue
             }
-            budget::charge(&Store::open(root)?,run)?;
+            {
+                let s=Store::open(root)?;
+                policy::check(&s,&agent,&step.tool)?;
+                budget::charge(&s,run)?;
+            }
             if step.tool=="user.clarify" {
                 let s=Store::open(root)?;ensure_running(&s,run)?;
                 let question=field(&step.args,"question",500)?;

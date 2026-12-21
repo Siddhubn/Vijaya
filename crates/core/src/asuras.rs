@@ -26,6 +26,7 @@ mod effects;
 mod engine;
 mod evaluation;
 mod mcp;
+mod policy;
 mod workspace;
 use effects::*;
 pub use engine::execute;
@@ -859,6 +860,10 @@ fn delete_agent(s: &Store, root: &PortableRoot, v: &Value) -> Result<Value> {
         .execute("DELETE FROM asura_skills WHERE agent_id=?1", [agent])?;
     s.conn
         .execute("DELETE FROM asura_memory WHERE agent_id=?1", [agent])?;
+    s.conn.execute(
+        "DELETE FROM settings WHERE key=?1",
+        [format!("asuras.policy.{agent}")],
+    )?;
     s.conn
         .execute("DELETE FROM asura_knowledge WHERE agent_id=?1", [agent])?;
     s.conn
@@ -1182,6 +1187,8 @@ pub async fn dispatch(root: &PortableRoot, rt: &Runtime, op: &str, v: Value) -> 
         },
         "routine.history"=>{let rid=field(&v,"id",100)?;rows(&s,"SELECT * FROM asura_triggers WHERE routine_id=?1 ORDER BY created_at DESC LIMIT 100",&[&rid])},
         "network"=>{ensure!(v["confirm"]==true,"Confirm network setting");s.set_setting("asuras.network",if v["enabled"]==true{"true"}else{"false"})?;Ok(json!({"enabled":v["enabled"]==true}))},
+        "policy.get"=>policy::get(&s,field(&v,"agent_id",100)?),
+        "policy.set"=>policy::set(&s,&v),
         "background"=>{ensure!(v["confirm"]==true,"Confirm background operation");s.set_setting("asuras.background",if v["enabled"]==true{"true"}else{"false"})?;Ok(json!({"enabled":v["enabled"]==true}))},
         "notification.quiet"|"notification.quiet.set"=>notifications::dispatch(&s,&v,op),
         "notifications"=>rows(&s,"SELECT * FROM asura_notifications ORDER BY created_at DESC LIMIT 100",&[]),
@@ -1422,6 +1429,32 @@ mod tests {
             .as_str()
             .unwrap()
             .into()
+    }
+    #[tokio::test]
+    async fn tool_policy_blocks_plans_and_rejects_stale_updates() {
+        let (_tmp, root, rt) = setup();
+        call(&root, &rt, "enable", json!({"enabled":true,"confirm":true})).await;
+        let a = agent(&root, &rt, "Restricted").await;
+        let s = Store::open(&root).unwrap();
+        policy::set(
+            &s,
+            &json!({"agent_id":a,"expected_revision":0,"denied":["math.calculate"],"confirm":true}),
+        )
+        .unwrap();
+        assert!(policy::check(&s, &a, "math.calculate").is_err());
+        assert!(policy::check(&s, &a, "fs.list").is_ok());
+        assert!(policy::set(
+            &s,
+            &json!({"agent_id":a,"expected_revision":0,"denied":[],"confirm":true})
+        )
+        .is_err());
+        assert!(policy::set(
+            &s,
+            &json!({"agent_id":a,"expected_revision":1,"denied":["user.clarify"],"confirm":true})
+        )
+        .is_err());
+        let plan: Plan=serde_json::from_value(json!({"steps":[{"key":"calc","tool":"math.calculate","args":{"operation":"sum","values":[1,2]},"depends_on":[]}]})).unwrap();
+        assert!(engine::validate_plan(&s, &root, &a, &plan, &[], &[], &[], &[], &[]).is_err());
     }
     #[tokio::test]
     async fn corrected_memory_preserves_expiry_and_provenance() {
@@ -2511,6 +2544,35 @@ mod execution_tests {
                 r.get(0)
             })
             .unwrap();
+        let approval = request_apply(&s, &root, &json!({"stage_id":sid,"confirm":true})).unwrap();
+        decide(
+            &s,
+            &json!({"id":approval["id"],"digest":approval["digest"],"decision":"approve_once"}),
+        )
+        .unwrap();
+        policy::set(
+            &s,
+            &json!({"agent_id":a,"expected_revision":0,"denied":["fs.apply"],"confirm":true}),
+        )
+        .unwrap();
+        assert!(execute_apply(
+            &s,
+            &root,
+            &json!({"id":approval["id"],"digest":approval["digest"]})
+        )
+        .is_err());
+        assert!(request_apply(&s, &root, &json!({"stage_id":sid,"confirm":true})).is_err());
+        policy::set(
+            &s,
+            &json!({"agent_id":a,"expected_revision":1,"denied":[],"confirm":true}),
+        )
+        .unwrap();
+        assert!(execute_apply(
+            &s,
+            &root,
+            &json!({"id":approval["id"],"digest":approval["digest"]})
+        )
+        .is_err());
         let approval = request_apply(&s, &root, &json!({"stage_id":sid,"confirm":true})).unwrap();
         decide(
             &s,

@@ -189,7 +189,8 @@ pub(super) fn request_export(s: &Store, root: &PortableRoot, v: &Value) -> Resul
         [aid],
         |r| r.get(0),
     )?;
-    let action = json!({"kind":"artifact.export","artifact_id":aid,"sha256":hash,"target":target,"parent_identity":root_identity(&parent)?,"host":host(root)});
+    let policy_revision = policy::check(s, &agent, "artifact.export")?;
+    let action = json!({"kind":"artifact.export","artifact_id":aid,"sha256":hash,"target":target,"parent_identity":root_identity(&parent)?,"host":host(root),"policy_revision":policy_revision});
     let hash = digest(&serde_json::to_vec(&action)?);
     let approval = id();
     let expires = (chrono::Utc::now() + chrono::Duration::minutes(10)).to_rfc3339();
@@ -248,6 +249,12 @@ pub(super) fn execute_export(s: &Store, root: &PortableRoot, v: &Value) -> Resul
         "Approval invalid or expired"
     );
     let action: Value = serde_json::from_str(&raw)?;
+    let agent: String = s.conn.query_row(
+        "SELECT agent_id FROM asura_approvals WHERE id=?1",
+        [aid],
+        |r| r.get(0),
+    )?;
+    policy::verify(s, &agent, "artifact.export", &action)?;
     ensure!(
         action["host"] == host(root),
         "Approval belongs to another host"
@@ -260,6 +267,7 @@ pub(super) fn execute_export(s: &Store, root: &PortableRoot, v: &Value) -> Resul
         "Destination changed"
     );
     let tx = s.conn.unchecked_transaction()?;
+    policy::verify(s, &agent, "artifact.export", &action)?;
     ensure!(
         tx.execute(
             "UPDATE asura_approvals SET state='consumed' WHERE id=?1 AND state='approved'",
@@ -421,6 +429,7 @@ pub(super) fn request_test(s: &Store, root: &PortableRoot, v: &Value) -> Result<
         [run],
         |r| r.get(0),
     )?;
+    let policy_revision = policy::check(s, &agent, "test.run")?;
     let (source, identity) = resource(s, root, &agent, rid)?;
     let snapshot = id();
     let relative = format!("state/asura-sandboxes/{snapshot}");
@@ -435,7 +444,7 @@ pub(super) fn request_test(s: &Store, root: &PortableRoot, v: &Value) -> Result<
         }
     };
     let action = json!({"kind":"test.run","command":"python3 -I -B -m unittest discover -s /work",
-      "snapshot":relative,"sha256":hash,"binary_sha256":sandbox::binary_hash()?,"resource_id":rid,"host":host(root)});
+      "snapshot":relative,"sha256":hash,"binary_sha256":sandbox::binary_hash()?,"resource_id":rid,"host":host(root),"policy_revision":policy_revision});
     let hash = digest(&serde_json::to_vec(&action)?);
     let approval = id();
     let expires = (chrono::Utc::now() + chrono::Duration::minutes(10)).to_rfc3339();
@@ -474,6 +483,7 @@ pub(super) async fn execute_test(root: &PortableRoot, v: &Value) -> Result<Value
         "Approval invalid"
     );
     let action: Value = serde_json::from_str(&raw)?;
+    policy::verify(&Store::open(root)?, &agent, "test.run", &action)?;
     ensure!(
         action["kind"] == "test.run"
             && action["host"] == host(root)
@@ -496,6 +506,7 @@ pub(super) async fn execute_test(root: &PortableRoot, v: &Value) -> Result<Value
         let s = Store::open(root)?;
         resource(&s, root, &agent, field(&action, "resource_id", 100)?)?;
         let tx = s.conn.unchecked_transaction()?;
+        policy::verify(&s, &agent, "test.run", &action)?;
         ensure!(tx.execute("UPDATE asura_approvals SET state='consumed' WHERE id=?1 AND state='approved' AND expires_at>?2",params![aid,now()])?==1,"Approval already consumed");
         tx.execute(
             "INSERT INTO asura_effects VALUES (?1,?2,?3,'dispatched',NULL,?4)",
@@ -588,8 +599,9 @@ pub(super) fn request_apply(s: &Store, root: &PortableRoot, v: &Value) -> Result
         |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?)))?;
     let run = run.context("Stage must belong to a task run")?;
     let (path, identity) = resource(s, root, &agent, &rid)?;
+    let policy_revision = policy::check(s, &agent, "fs.apply")?;
     let action = json!({"kind":"fs.apply","stage_id":sid,"resource_id":rid,"relative":rel,"target":path.join(&rel),
-        "preimage_sha256":pre,"sha256":hash,"host":host(root),"diff":replacement_diff(&before,&after)});
+        "preimage_sha256":pre,"sha256":hash,"host":host(root),"diff":replacement_diff(&before,&after),"policy_revision":policy_revision});
     let hash = digest(&serde_json::to_vec(&action)?);
     let approval = id();
     let expires = (chrono::Utc::now() + chrono::Duration::minutes(10)).to_rfc3339();
@@ -695,6 +707,7 @@ pub(super) fn execute_apply(s: &Store, root: &PortableRoot, v: &Value) -> Result
         "Approval invalid or expired"
     );
     let action: Value = serde_json::from_str(&raw)?;
+    policy::verify(s, &agent, "fs.apply", &action)?;
     ensure!(
         action["kind"] == "fs.apply" && action["host"] == host(root),
         "Wrong action or host"
@@ -724,6 +737,7 @@ pub(super) fn execute_apply(s: &Store, root: &PortableRoot, v: &Value) -> Result
         "Original file changed; request a new review"
     );
     let tx = s.conn.unchecked_transaction()?;
+    policy::verify(s, &agent, "fs.apply", &action)?;
     ensure!(tx.execute("UPDATE asura_approvals SET state='consumed' WHERE id=?1 AND state='approved' AND expires_at>?2",params![aid,now()])?==1,"Approval already consumed");
     tx.execute(
         "INSERT INTO asura_effects VALUES (?1,?2,?3,'dispatched',NULL,?4)",
