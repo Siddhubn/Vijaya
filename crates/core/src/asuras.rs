@@ -33,12 +33,14 @@ pub use engine::execute;
 use engine::*;
 use workspace::*;
 mod notifications;
+mod pages;
 mod portable_workspace;
 mod sandbox;
 mod schedule;
 mod skill_review;
 mod starter_skills;
 mod suggestions;
+mod templates;
 mod tools;
 mod web;
 #[cfg(windows)]
@@ -811,6 +813,10 @@ fn deletion_preview(s: &Store, agent: &str) -> Result<Value> {
             "SELECT count(*) FROM asura_artifacts WHERE agent_id=?1",
         ),
         (
+            "pages",
+            "SELECT count(*) FROM asura_pages WHERE agent_id=?1",
+        ),
+        (
             "resources",
             "SELECT count(*) FROM asura_resources WHERE agent_id=?1",
         ),
@@ -948,6 +954,16 @@ fn delete_agent(s: &Store, root: &PortableRoot, v: &Value) -> Result<Value> {
 }
 
 pub async fn dispatch(root: &PortableRoot, rt: &Runtime, op: &str, v: Value) -> Result<Value> {
+    if op.starts_with("template.") {
+        let s = Store::open(root)?;
+        require(&s)?;
+        return templates::dispatch(&s, &v, op);
+    }
+    if op.starts_with("page.") {
+        let s = Store::open(root)?;
+        require(&s)?;
+        return pages::dispatch(&s, root, &v, op);
+    }
     if op.starts_with("mcp.") {
         let s = Store::open(root)?;
         require(&s)?;
@@ -1897,6 +1913,108 @@ mod tests {
         )
         .await;
         assert!(diff["diff"].as_str().unwrap().contains("count"));
+    }
+    #[tokio::test]
+    async fn templates_import_without_private_state_or_grants() {
+        let (_tmp, root, rt) = setup();
+        call(&root, &rt, "enable", json!({"enabled":true,"confirm":true})).await;
+        let a = agent(&root, &rt, "Writer").await;
+        call(
+            &root,
+            &rt,
+            "memory.add",
+            json!({"agent_id":a,"body":"Private preference","source":"user","confirm":true}),
+        )
+        .await;
+        let package=call(&root,&rt,"template.export",json!({"agent_id":a,"license":"MIT","author":"Vijaya user","permission_requests":["fs.read_text"],"confirm":true})).await;
+        assert!(!package.to_string().contains("Private preference"));
+        let preview = call(&root, &rt, "template.preview", package.clone()).await;
+        assert_eq!(preview["grants_created"], false);
+        let mut payload = package.clone();
+        payload["confirm"] = json!(true);
+        let imported = call(&root, &rt, "template.import", payload).await;
+        let s = Store::open(&root).unwrap();
+        let count: i64 = s
+            .conn
+            .query_row(
+                "SELECT count(*) FROM asura_resources WHERE agent_id=?1",
+                [imported["id"].as_str().unwrap()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 0);
+        assert!(dispatch(
+            &root,
+            &rt,
+            "template.import",
+            json!({"manifest":package["manifest"],"sha256":"bad","confirm":true})
+        )
+        .await
+        .is_err());
+    }
+    #[tokio::test]
+    async fn pages_are_scoped_revisioned_and_validate_blocks() {
+        let (_tmp, root, rt) = setup();
+        call(&root, &rt, "enable", json!({"enabled":true,"confirm":true})).await;
+        let a = agent(&root, &rt, "Owner").await;
+        let b = agent(&root, &rt, "Other").await;
+        let page = call(
+            &root,
+            &rt,
+            "page.create",
+            json!({"agent_id":a,"title":"Tracker","confirm":true,
+            "blocks":[{"type":"table","headers":["Task"],"rows":[["Review"]]}]}),
+        )
+        .await;
+        let pid = &page["id"];
+        assert!(
+            dispatch(&root, &rt, "page.get", json!({"agent_id":b,"id":pid}))
+                .await
+                .is_err()
+        );
+        assert!(dispatch(
+            &root,
+            &rt,
+            "page.revise",
+            json!({"agent_id":a,"id":pid,"title":"Bad","expected_revision":1,"confirm":true,
+            "blocks":[{"type":"script","text":"bad"}]})
+        )
+        .await
+        .is_err());
+        let next = call(
+            &root,
+            &rt,
+            "page.revise",
+            json!({"agent_id":a,"id":pid,"title":"Tracker","expected_revision":1,"confirm":true,
+            "blocks":[{"type":"checklist","items":[{"text":"Review","done":true}]}]}),
+        )
+        .await;
+        assert_eq!(next["revision"], 2);
+        assert!(dispatch(
+            &root,
+            &rt,
+            "page.restore",
+            json!({"agent_id":a,"id":pid,"revision":1,"expected_revision":1,"confirm":true})
+        )
+        .await
+        .is_err());
+        call(
+            &root,
+            &rt,
+            "page.comment",
+            json!({"agent_id":a,"id":pid,"revision":2,"body":"Reviewed","confirm":true}),
+        )
+        .await;
+        let restored = call(
+            &root,
+            &rt,
+            "page.restore",
+            json!({"agent_id":a,"id":pid,"revision":1,"expected_revision":2,"confirm":true}),
+        )
+        .await;
+        assert_eq!(restored["revision"], 3);
+        let exported = call(&root, &rt, "page.export", json!({"agent_id":a,"id":pid})).await;
+        assert!(exported["markdown"].as_str().unwrap().contains("Review"));
     }
     #[tokio::test]
     async fn skill_packages_preserve_license_and_require_review() {
@@ -2936,7 +3054,7 @@ mod migration_and_policy_tests {
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 14);
+        assert_eq!(version, 15);
         let backups: Vec<_> = fs::read_dir(root.path.join("backups")).unwrap().collect();
         assert_eq!(backups.len(), 1);
         let backup = rusqlite::Connection::open(backups[0].as_ref().unwrap().path()).unwrap();

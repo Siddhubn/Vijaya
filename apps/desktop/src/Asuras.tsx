@@ -1,6 +1,8 @@
 import React,{useEffect,useState} from 'react';
 import {invoke} from '@tauri-apps/api/core';
 import AsuraAvatar,{avatarChoices} from './AsuraAvatar';
+import AsuraPages from './AsuraPages';
+import AsuraTemplates from './AsuraTemplates';
 
 type Row=Record<string,any>;
 const reportFormats=['markdown','text','json','csv','diff','python','rust','typescript','javascript','sql'];
@@ -82,9 +84,10 @@ export default function Asuras({models}:{models:{id:string;name:string}[]}){
   <p>Persistent local teammates using your installed Vijaya models.</p>
   {error&&<div role="alert" className="alert">{error}</div>}{notice&&<div role="status" className="notice">{notice}</div>}
   {!status.enabled?<section><h3>Enable Asuras</h3><p>Asuras is optional. Tasks stay local. Review capabilities before granting access to a directory.</p><button className="primary" disabled={busy} onClick={()=>void guard(async()=>{await api('enable',{enabled:true,confirm:true});await refresh()})}>Enable Asuras</button></section>:<>
-  <div className="actions" aria-label="Asuras sections">{['Agents','Desk','Runs','Approvals','Artifacts','Memory','Skills','Tools','Routines','Inbox','Audit'].map(t=><button key={t} className={tab===t?'selected':''} aria-pressed={tab===t} onClick={()=>setTab(t)}>{t}{t==='Inbox'&&attention>0?' ('+attention+')':''}</button>)}</div>
+  <div className="actions" aria-label="Asuras sections">{['Agents','Desk','Runs','Approvals','Artifacts','Pages','Memory','Skills','Tools','Routines','Inbox','Audit'].map(t=><button key={t} className={tab===t?'selected':''} aria-pressed={tab===t} onClick={()=>setTab(t)}>{t}{t==='Inbox'&&attention>0?' ('+attention+')':''}</button>)}</div>
   <section><div className="inline"><label>Active agent <select value={selected} onChange={e=>{setSelected(e.target.value);setEditing(false)}}><option value="">Select agent</option>{agents.map(a=><option key={a.id} value={a.id}>{a.name} · {a.status}{a.is_primary?' · Primary':''}</option>)}</select></label><button onClick={()=>void guard(async()=>{await refresh();await loadAgent(selected);await loadTab(tab)})}>Refresh</button></div></section>
   {tab==='Agents'&&<>
+   <AsuraTemplates agent={details?.status==='active'?selected:''} onImport={async id=>{await refresh();setSelected(id)}}/>
    <section><h3>{editing?'Edit profile':'Create an Asura'}</h3>
     {!editing&&<><label>Describe an agent for a local model to draft<textarea value={draft} onChange={e=>setDraft(e.target.value)}/></label><button disabled={busy||!draft.trim()} onClick={()=>void guard(async()=>{const d=await api('agent.draft',{description:draft});setName(d.name);setProfile(d.profile);setNotice('Draft ready for review.')})}>Draft profile</button></>}
     <label>Starter template<select value={template} onChange={e=>{const t=e.target.value;setTemplate(t);setProfile({...profile,brief:templates[t],avatar:({'Sutradhar':'compass','Vichara':'eye','Yantra':'code','Niriksha':'shield','Lekhaka':'pen','Samaya':'clock','Lekha':'chart'} as Record<string,string>)[t.split(' · ')[0]]||'spark'});if(t!=='Blank')setName(t.split(' · ')[0])}}>{Object.keys(templates).map(t=><option key={t}>{t}</option>)}</select></label>
@@ -144,6 +147,7 @@ export default function Asuras({models}:{models:{id:string;name:string}[]}){
     <textarea aria-label="Chat message" value={message} onChange={e=>setMessage(e.target.value)}/><button className="primary" disabled={busy||!message.trim()} onClick={()=>void guard(async()=>{const m=message;const r=await api('chat',{agent_id:selected,message:m,mentions:mentions.map(x=>({type:x.split(':')[0],id:x.split(':')[1]})),conversation_id:cid||undefined,image:image||undefined,reply_to:reply||undefined});setCid(r.conversation_id);setChat(c=>[...c,{role:'user',content:m},{role:'assistant',content:r.content}]);setMessage('');setImage('');setMentions([]);setReply('');await loadThreads()})}>Send</button><button disabled={busy||!cid} onClick={()=>void guard(async()=>{await api('chat',{agent_id:selected,conversation_id:cid,regenerate:true});setChat(await api('thread',{agent_id:selected,conversation_id:cid}))})}>Regenerate</button>
    </section>
   </>}
+  {tab==='Pages'&&<AsuraPages agent={selected}/>}
   {tab==='Runs'&&<section><h3>Task runs</h3><button className="danger" onClick={()=>{if(confirm('Stop all Asura work and disable routines?'))void guard(()=>mutate('stop-all',{confirm:true}))}}>Stop all</button>
    {items.map(r=><div className="item" key={r.id}><div><strong>{r.objective}</strong><small>{r.status} · {r.id}</small></div><div className="actions">
     <button onClick={()=>void guard(async()=>setDetail(await api('run',{id:r.id})))}>Inspect</button>
