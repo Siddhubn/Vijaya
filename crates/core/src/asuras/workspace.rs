@@ -461,6 +461,116 @@ pub(super) fn search_files(
     Ok(json!({"resource_id":rid,"matches":matches,"truncated":false}))
 }
 
+// Search bounded UTF-8 files using the same handle-relative scope checks as reads.
+pub(super) fn search_text(
+    s: &Store,
+    root: &PortableRoot,
+    agent: &str,
+    args: &Value,
+    allowed: &[String],
+) -> Result<Value> {
+    use std::io::Read;
+    let rid = field(args, "resource_id", 100)?;
+    let start = field(args, "relative", 1024)?;
+    let query = field(args, "query", 100)?.to_lowercase();
+    ensure!(
+        allowed.iter().any(|r| r == rid),
+        "Resource outside task scope"
+    );
+    let (path, identity) = resource(s, root, agent, rid)?;
+    let mut queue = std::collections::VecDeque::from([(start.to_owned(), 0usize)]);
+    let mut matches = Vec::new();
+    let mut entries = 0usize;
+    let mut bytes = 0usize;
+    let mut skipped = 0usize;
+    let mut truncated = false;
+    'scan: while let Some((rel, depth)) = queue.pop_front() {
+        let dir = open_scoped(&path, &rel, true, &identity)?;
+        for entry in list_scoped(&dir)? {
+            entries += 1;
+            if entries > 1000 {
+                truncated = true;
+                break 'scan;
+            }
+            let name = entry["name"].as_str().unwrap_or("");
+            let child = if rel == "." {
+                name.to_owned()
+            } else {
+                format!("{rel}/{name}")
+            };
+            if relative_parts(&child).is_err() {
+                skipped += 1;
+                continue;
+            }
+            if entry["directory"] == true {
+                if depth < 3 {
+                    queue.push_back((child, depth + 1));
+                } else {
+                    truncated = true;
+                }
+                continue;
+            }
+            let extension = Path::new(name)
+                .extension()
+                .and_then(|x| x.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if ![
+                "txt", "md", "rs", "py", "js", "ts", "tsx", "jsx", "json", "csv", "log", "sql",
+                "toml", "yaml", "yml", "html", "css", "java", "c", "h", "cpp", "go", "sh",
+            ]
+            .contains(&extension.as_str())
+            {
+                skipped += 1;
+                continue;
+            }
+            let mut file = match open_scoped(&path, &child, false, &identity) {
+                Ok(f) => f,
+                Err(_) => {
+                    skipped += 1;
+                    continue;
+                }
+            };
+            let meta = file.metadata()?;
+            if !meta.is_file() || meta.len() > MAX_TEXT as u64 {
+                skipped += 1;
+                continue;
+            }
+            if bytes + meta.len() as usize > 2 * 1024 * 1024 {
+                truncated = true;
+                break 'scan;
+            }
+            let mut data = Vec::new();
+            file.by_ref()
+                .take((MAX_TEXT + 1) as u64)
+                .read_to_end(&mut data)?;
+            bytes += data.len();
+            if data.len() > MAX_TEXT {
+                skipped += 1;
+                continue;
+            }
+            let Ok(text) = std::str::from_utf8(&data) else {
+                skipped += 1;
+                continue;
+            };
+            let hash = digest(&data);
+            for (index, line) in text.lines().enumerate() {
+                if line.to_lowercase().contains(&query) {
+                    matches.push(json!({"relative":child,"line":index+1,"snippet":line.chars().take(300).collect::<String>(),"sha256":hash}));
+                    if matches.len() >= 50 {
+                        truncated = true;
+                        break 'scan;
+                    }
+                }
+            }
+        }
+    }
+    Ok(
+        json!({"resource_id":rid,"relative":start,"matches":matches,"files_skipped":skipped,
+        "bytes_read":bytes,"truncated":truncated}),
+    )
+}
+
 pub(super) fn knowledge_query(
     s: &Store,
     agent: &str,
