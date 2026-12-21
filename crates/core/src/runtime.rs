@@ -19,6 +19,42 @@ use tokio::{
     sync::Mutex,
 };
 use uuid::Uuid;
+mod queue;
+
+#[derive(Default, Clone, Copy, Serialize)]
+pub(crate) struct InferenceMetrics {
+    pub queue_wait_ms: Option<u64>,
+    pub first_token_ms: Option<u64>,
+    pub stream_chunks: u64,
+}
+tokio::task_local! {
+    static INFERENCE_METRICS: std::cell::RefCell<InferenceMetrics>;
+}
+pub(crate) async fn measure_inference<F: std::future::Future>(
+    future: F,
+) -> (F::Output, InferenceMetrics) {
+    INFERENCE_METRICS
+        .scope(Default::default(), async {
+            let result = future.await;
+            let metrics = INFERENCE_METRICS.with(|m| *m.borrow());
+            (result, metrics)
+        })
+        .await
+}
+pub(crate) fn record_stream(queue_wait_ms: Option<u64>, first_token_ms: Option<u64>, chunk: bool) {
+    let _ = INFERENCE_METRICS.try_with(|m| {
+        let mut m = m.borrow_mut();
+        if queue_wait_ms.is_some() {
+            m.queue_wait_ms = queue_wait_ms;
+        }
+        if m.first_token_ms.is_none() {
+            m.first_token_ms = first_token_ms;
+        }
+        if chunk {
+            m.stream_chunks = m.stream_chunks.saturating_add(1);
+        }
+    });
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RuntimeConfig {
@@ -40,7 +76,7 @@ pub struct Runtime {
     pub root: PortableRoot,
     embedding: bool,
     process: Mutex<Option<Process>>,
-    generation: std::sync::Arc<Mutex<()>>,
+    generation: std::sync::Arc<queue::Queue>,
     client: Client<HttpConnector, Full<Bytes>>,
 }
 impl Runtime {
@@ -49,7 +85,7 @@ impl Runtime {
             root,
             embedding: false,
             process: Mutex::new(None),
-            generation: std::sync::Arc::new(Mutex::new(())),
+            generation: std::sync::Arc::new(queue::Queue::default()),
             client: Client::builder(TokioExecutor::new()).build_http(),
         }
     }
@@ -117,7 +153,7 @@ impl Runtime {
         crate::registry::checksum(&self.binary()?)
     }
     pub async fn warm(&self, model_id: &str) -> Result<()> {
-        let _lease = self.generation.lock().await;
+        let _lease = self.generation.acquire(queue::Priority::Interactive).await;
         self.ensure(model_id).await?;
         Ok(())
     }
@@ -323,9 +359,28 @@ impl Runtime {
         &self,
         model: &str,
         path: &str,
-        mut payload: serde_json::Value,
+        payload: serde_json::Value,
     ) -> Result<Response<Body>> {
-        let lease = self.generation.clone().lock_owned().await;
+        self.proxy_with_priority(model, path, payload, queue::Priority::Interactive)
+            .await
+    }
+    pub(crate) async fn proxy_background(
+        &self,
+        model: &str,
+        path: &str,
+        payload: serde_json::Value,
+    ) -> Result<Response<Body>> {
+        self.proxy_with_priority(model, path, payload, queue::Priority::Background)
+            .await
+    }
+    async fn proxy_with_priority(
+        &self,
+        model: &str,
+        path: &str,
+        mut payload: serde_json::Value,
+        priority: queue::Priority,
+    ) -> Result<Response<Body>> {
+        let lease = self.generation.acquire(priority).await;
         let (port, token) = self.ensure(model).await?;
         // llama-server uses its loaded model regardless of the public registry identifier.
         payload
@@ -345,7 +400,9 @@ impl Runtime {
             .context("Runtime request failed")?;
         let status = r.status();
         let content_type = r.headers().get("content-type").cloned();
-        let mut out = Response::builder().status(status);
+        let mut out = Response::builder()
+            .status(status)
+            .header("x-vijaya-queue-wait-ms", lease.wait_ms.to_string());
         if let Some(ct) = content_type {
             out = out.header("content-type", ct);
         }
