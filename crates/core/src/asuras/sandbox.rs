@@ -122,7 +122,7 @@ pub async fn run(workspace: PathBuf) -> Result<serde_json::Value> {
                     (libc::RLIMIT_AS, 1024u64 * 1024 * 1024),
                     (libc::RLIMIT_CPU, 60),
                     (libc::RLIMIT_FSIZE, 16 * 1024 * 1024),
-                    (libc::RLIMIT_NPROC, 64),
+                    (libc::RLIMIT_NPROC, 4096),
                     (libc::RLIMIT_NOFILE, 128),
                 ] {
                     let limit = libc::rlimit {
@@ -171,6 +171,93 @@ pub async fn run(workspace: PathBuf) -> Result<serde_json::Value> {
     {
         let _ = workspace;
         anyhow::bail!("Sandbox unavailable")
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod isolation_tests {
+    use super::*;
+    use std::{fs, process::Command};
+
+    #[tokio::test]
+    #[ignore = "Requires Linux bubblewrap and user namespaces"]
+    async fn isolated_python_tests() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("test_example.py"), "import unittest\nclass Test(unittest.TestCase):\n def test_sum(self): self.assertEqual(1+1, 2)\n").unwrap();
+        let result = run(dir.path().to_owned()).await.unwrap();
+        assert_eq!(result["success"], true, "{result}");
+        assert!(result["stderr"].as_str().unwrap().contains("Ran 1 test"));
+    }
+
+    #[test]
+    #[ignore = "Requires Linux bubblewrap, Git and user namespaces"]
+    fn isolated_git_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            assert!(Command::new("/usr/bin/git")
+                .current_dir(dir.path())
+                .args(args)
+                .status()
+                .unwrap()
+                .success());
+        };
+        git(&["init", "-q"]);
+        fs::write(dir.path().join("example.txt"), "before\n").unwrap();
+        git(&["add", "example.txt"]);
+        git(&[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-qm",
+            "Fixture",
+        ]);
+        fs::write(dir.path().join("example.txt"), "after\n").unwrap();
+        let identity = super::super::root_identity(dir.path()).unwrap();
+        assert!(git_read(dir.path(), &identity, "git.status", "example.txt")
+            .unwrap()
+            .contains(" M example.txt"));
+        assert!(git_read(dir.path(), &identity, "git.diff", "example.txt")
+            .unwrap()
+            .contains("+after"));
+        assert!(git_read(dir.path(), &identity, "git.log", ".")
+            .unwrap()
+            .contains("Fixture"));
+    }
+
+    #[test]
+    #[ignore = "Requires Linux bubblewrap, pdftotext and user namespaces"]
+    fn isolated_pdf_extraction() {
+        use std::io::Write;
+        let stream = "BT /F1 12 Tf 20 100 Td (Hello Vijaya) Tj ET";
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>".to_owned(),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+            format!("<< /Length {} >>\nstream\n{}\nendstream", stream.len(), stream),
+        ];
+        let mut pdf = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, object) in objects.iter().enumerate() {
+            offsets.push(pdf.len());
+            writeln!(pdf, "{} 0 obj\n{}\nendobj", i + 1, object).unwrap();
+        }
+        let xref = pdf.len();
+        writeln!(pdf, "xref\n0 6\n0000000000 65535 f ").unwrap();
+        for offset in offsets {
+            writeln!(pdf, "{offset:010} 00000 n ").unwrap();
+        }
+        write!(
+            pdf,
+            "trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
+        )
+        .unwrap();
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        file.write_all(&pdf).unwrap();
+        let result = pdf_text(fs::File::open(file.path()).unwrap()).unwrap();
+        assert!(result.contains("Hello Vijaya"), "{result}");
     }
 }
 
@@ -298,6 +385,7 @@ pub fn git_read(root: &Path, identity: &str, operation: &str, relative: &str) ->
         unsafe {
             libc::close(gitfd);
         }
+        let empty_config = tempfile::NamedTempFile::new()?;
         let mut cmd = std::process::Command::new("/usr/bin/bwrap");
         cmd.args([
             "--unshare-all",
@@ -322,14 +410,15 @@ pub fn git_read(root: &Path, identity: &str, operation: &str, relative: &str) ->
             "/proc",
             "--dev",
             "/dev",
-            "--tmpfs",
-            "/tmp",
             "--ro-bind",
             &format!("/proc/self/fd/{fd}"),
             "/work",
             "--ro-bind",
-            "/dev/null",
+        ]);
+        cmd.arg(empty_config.path()).args([
             "/work/.git/config",
+            "--tmpfs",
+            "/tmp",
             "--chdir",
             "/work",
             "--setenv",
