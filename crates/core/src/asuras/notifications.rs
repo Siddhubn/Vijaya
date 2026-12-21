@@ -29,6 +29,52 @@ fn active(v: &Value, now: chrono::DateTime<chrono::Utc>) -> Result<bool> {
         })
 }
 pub(super) fn dispatch(s: &Store, v: &Value, op: &str) -> Result<Value> {
+    if op.starts_with("notification.desktop") {
+        let enabled = s.setting("asuras.desktop_notifications")?.as_deref() == Some("true");
+        match op {
+            "notification.desktop" => return Ok(json!({"enabled":enabled})),
+            "notification.desktop.set" => {
+                ensure!(v["confirm"] == true, "Confirm desktop notification setting");
+                let enabled = v["enabled"].as_bool().context("Missing enabled setting")?;
+                s.set_setting(
+                    "asuras.desktop_notifications",
+                    if enabled { "true" } else { "false" },
+                )?;
+                return Ok(json!({"enabled":enabled}));
+            }
+            "notification.desktop.pending" => {
+                let quiet: Option<Value> = s
+                    .setting("asuras.quiet_hours")?
+                    .map(|raw| serde_json::from_str(&raw))
+                    .transpose()?;
+                if !enabled
+                    || quiet
+                        .as_ref()
+                        .map(|q| active(q, chrono::Utc::now()))
+                        .transpose()?
+                        .unwrap_or(false)
+                {
+                    return Ok(json!([]));
+                }
+                let mut stmt = s.conn.prepare("SELECT n.id FROM asura_notifications n LEFT JOIN asura_notification_delivery d ON d.notification_id=n.id WHERE n.seen=0 AND d.notification_id IS NULL ORDER BY n.created_at LIMIT 100")?;
+                let ids = stmt
+                    .query_map([], |r| r.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                return Ok(json!(ids));
+            }
+            "notification.desktop.delivered" => {
+                let ids = v["ids"].as_array().context("Missing notification IDs")?;
+                ensure!(ids.len() <= 100, "Too many notification IDs");
+                for id in ids {
+                    let id = id.as_str().context("Invalid notification ID")?;
+                    ensure!(id.len() <= 100, "Invalid notification ID");
+                    s.conn.execute("INSERT OR IGNORE INTO asura_notification_delivery SELECT id, ?2 FROM asura_notifications WHERE id=?1", rusqlite::params![id, now()])?;
+                }
+                return Ok(json!({"ok":true}));
+            }
+            _ => bail!("Unknown desktop notification operation"),
+        }
+    }
     let default = json!({"enabled":false,"start":"22:00","end":"08:00","timezone":"UTC"});
     if op == "notification.quiet.set" {
         ensure!(v["confirm"] == true, "Confirm quiet hours");
@@ -54,6 +100,42 @@ pub(super) fn dispatch(s: &Store, v: &Value, op: &str) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn desktop_delivery_is_opt_in_and_deduplicated() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys=ON; CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT NOT NULL,scope TEXT NOT NULL); CREATE TABLE asura_notifications(id TEXT PRIMARY KEY,seen INTEGER NOT NULL,created_at TEXT NOT NULL); INSERT INTO asura_notifications VALUES ('one',0,'2026-12-21');").unwrap();
+        conn.execute_batch(include_str!(
+            "../../../../migrations/014_notification_delivery.sql"
+        ))
+        .unwrap();
+        let s = Store { conn };
+        let call = |op, v| dispatch(&s, &v, op).unwrap();
+        assert_eq!(call("notification.desktop.pending", json!({})), json!([]));
+        assert!(dispatch(&s, &json!({"enabled":true}), "notification.desktop.set").is_err());
+        call(
+            "notification.desktop.set",
+            json!({"enabled":true,"confirm":true}),
+        );
+        assert_eq!(
+            call("notification.desktop.pending", json!({})),
+            json!(["one"])
+        );
+        call("notification.desktop.delivered", json!({"ids":["one"]}));
+        call("notification.desktop.delivered", json!({"ids":["one"]}));
+        assert_eq!(call("notification.desktop.pending", json!({})), json!([]));
+        s.conn
+            .execute("DELETE FROM asura_notifications WHERE id='one'", [])
+            .unwrap();
+        let count: i64 = s
+            .conn
+            .query_row(
+                "SELECT count(*) FROM asura_notification_delivery",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 0);
+    }
     #[test]
     fn overnight_and_timezone_boundaries() {
         let c = json!({"enabled":true,"start":"22:00","end":"08:00","timezone":"Asia/Kolkata"});

@@ -8,6 +8,7 @@ use std::{
     },
 };
 use tauri::{Emitter, Manager, State};
+use tauri_plugin_notification::NotificationExt;
 use vijaya_core::{config::Config, hardware, rag, registry, PortableRoot, Runtime, Store};
 
 struct Desktop {
@@ -229,6 +230,7 @@ fn main() {
     let monitor_connected = connected.clone();
     let monitor_identity = identity.clone();
     tauri::Builder::default()
+        .plugin(tauri_plugin_notification::init())
         .manage(Desktop {
             root,
             runtime,
@@ -243,6 +245,30 @@ fn main() {
                 eprintln!("System tray unavailable: {error}");
             }
             let handle = app.handle().clone();
+            let notification_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                    let state = notification_handle.state::<Desktop>();
+                    let _admission = state.admission.read().await;
+                    if state.stopping.load(Ordering::SeqCst)
+                        || !state.connected.load(Ordering::SeqCst)
+                        || std::fs::read_to_string(state.root.path.join("state/device-id")).ok().as_deref() != Some(&state.identity)
+                    {
+                        continue;
+                    }
+                    let pending = vijaya_core::asuras::dispatch(&state.root, &state.runtime, "notification.desktop.pending", json!({})).await;
+                    let Ok(Value::Array(ids)) = pending else { continue };
+                    if ids.is_empty() { continue; }
+                    if notification_handle.notification().builder()
+                        .title("Vijaya")
+                        .body("An Asuras item needs your attention. Open Vijaya to review it.")
+                        .show().is_ok()
+                    {
+                        let _ = vijaya_core::asuras::dispatch(&state.root, &state.runtime, "notification.desktop.delivered", json!({"ids":ids})).await;
+                    }
+                }
+            });
             tauri::async_runtime::spawn(async move {
                 loop {
                     let guard = background_admission.read().await;
