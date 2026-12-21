@@ -244,6 +244,7 @@ pub(super) fn execute_export(s: &Store, root: &PortableRoot, v: &Value) -> Resul
     let aid = field(v, "id", 100)?;
     let hash = field(v, "digest", 64)?;
     let (raw,run,expires,state):(String,String,String,String)=s.conn.query_row("SELECT action_json,run_id,expires_at,state FROM asura_approvals WHERE id=?1 AND digest=?2",params![aid,hash],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).context("Approval not found")?;
+    let _run_lock = lock_run(root, &run)?;
     ensure!(
         state == "approved" && expires > now() && digest(raw.as_bytes()) == hash,
         "Approval invalid or expired"
@@ -478,6 +479,7 @@ pub(super) async fn execute_test(root: &PortableRoot, v: &Value) -> Result<Value
         let row:(String,String,String,String,String)=s.conn.query_row("SELECT action_json,run_id,agent_id,expires_at,state FROM asura_approvals WHERE id=?1 AND digest=?2",params![aid,hash],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)))?;
         row
     };
+    let _run_lock = lock_run(root, &run)?;
     ensure!(
         state == "approved" && expires > now() && digest(raw.as_bytes()) == hash,
         "Approval invalid"
@@ -702,6 +704,7 @@ pub(super) fn execute_apply(s: &Store, root: &PortableRoot, v: &Value) -> Result
     let (raw,run,agent,expires,state):(String,String,String,String,String)=s.conn.query_row(
         "SELECT action_json,run_id,agent_id,expires_at,state FROM asura_approvals WHERE id=?1 AND digest=?2",params![aid,hash],
         |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)))?;
+    let _run_lock = lock_run(root, &run)?;
     ensure!(
         state == "approved" && expires > now() && digest(raw.as_bytes()) == hash,
         "Approval invalid or expired"

@@ -180,6 +180,9 @@ fn main() {
     let lease = Arc::new(Mutex::new(Some(
         root.session_lock().expect("Portable storage is busy"),
     )));
+    if let Err(error) = vijaya_core::asuras::recover_abandoned(&root) {
+        eprintln!("Asuras startup recovery unavailable: {error}");
+    }
     let connected = Arc::new(AtomicBool::new(true));
     let stopping = Arc::new(AtomicBool::new(false));
     let admission = Arc::new(tokio::sync::RwLock::new(()));

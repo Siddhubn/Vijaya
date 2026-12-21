@@ -469,6 +469,44 @@ fn lock_run(root: &PortableRoot, run: &str) -> Result<fs::File> {
         .map_err(|_| anyhow::anyhow!("Run is already executing"))?;
     Ok(file)
 }
+
+/// Recover only runs whose OS lock is no longer held by another process.
+pub fn recover_abandoned(root: &PortableRoot) -> Result<Value> {
+    let s = Store::open(root)?;
+    let mut stmt = s.conn.prepare("SELECT r.id FROM asura_runs r WHERE r.status IN ('preparing','planning','running','verifying') OR EXISTS (SELECT 1 FROM asura_effects e WHERE e.run_id=r.id AND e.state='dispatched')")?;
+    let runs = stmt
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    drop(stmt);
+    let mut recovered = Vec::new();
+    let mut uncertain = 0;
+    for run in runs {
+        let Ok(_lock) = lock_run(root, &run) else {
+            continue;
+        };
+        let tx = s.conn.unchecked_transaction()?;
+        let changed = tx.execute("UPDATE asura_runs SET status='interrupted',error='Previous execution stopped; review before retry',updated_at=?1 WHERE id=?2 AND status IN ('preparing','planning','running','verifying')",params![now(),run])?;
+        let effects = tx.execute(
+            "UPDATE asura_effects SET state='uncertain' WHERE run_id=?1 AND state='dispatched'",
+            [&run],
+        )?;
+        uncertain += effects;
+        if changed == 1 || effects > 0 {
+            event(
+                &s,
+                Some(&run),
+                None,
+                "interrupted",
+                json!({"reason":"abandoned_lock"}),
+            )?;
+        }
+        if changed == 1 {
+            recovered.push(run);
+        }
+        tx.commit()?;
+    }
+    Ok(json!({"recovered":recovered,"uncertain_effects":uncertain}))
+}
 fn transition(s: &Store, run: &str, from: &str, to: &str, error: Option<&str>) -> Result<()> {
     let n = s.conn.execute(
         "UPDATE asura_runs SET status=?1,error=?2,updated_at=?3 WHERE id=?4 AND status=?5",
@@ -1051,6 +1089,7 @@ pub async fn dispatch(root: &PortableRoot, rt: &Runtime, op: &str, v: Value) -> 
             } else {transition(&s,run,from,to,None)?;}
             Ok(json!({"status":to}))
         },
+        "recover.scan"=>recover_abandoned(root),
         "recover"=>{
             let run=field(&v,"id",100)?;let _lock=lock_run(root,run)?;
             let n=s.conn.execute("UPDATE asura_runs SET status='interrupted',error='Previous execution stopped; inspect before retry',updated_at=?1 WHERE id=?2 AND status IN ('preparing','planning','running','verifying')",params![now(),run])?;
@@ -2514,6 +2553,45 @@ mod execution_tests {
         assert_eq!(n, 2);
     }
     #[cfg(any(target_os = "linux", windows))]
+    #[tokio::test]
+    async fn startup_recovery_skips_live_locks_and_marks_abandoned_effects_uncertain() {
+        let (_tmp, root, s) = setup();
+        let a = agent(&s, "Recovery");
+        let run = submit(&s, &json!({"agent_id":a,"objective":"Review"}), None).unwrap()["run_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        s.conn
+            .execute("UPDATE asura_runs SET status='running' WHERE id=?1", [&run])
+            .unwrap();
+        s.conn
+            .execute(
+                "INSERT INTO asura_effects VALUES (?1,?2,?3,'dispatched',NULL,?4)",
+                params![id(), run, "fixture", now()],
+            )
+            .unwrap();
+        let lock = lock_run(&root, &run).unwrap();
+        assert_eq!(recover_abandoned(&root).unwrap()["recovered"], json!([]));
+        drop(lock);
+        assert_eq!(recover_abandoned(&root).unwrap()["recovered"], json!([run]));
+        assert_eq!(recover_abandoned(&root).unwrap()["recovered"], json!([]));
+        let effect: String = s
+            .conn
+            .query_row(
+                "SELECT state FROM asura_effects WHERE run_id=?1",
+                [&run],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(effect, "uncertain");
+        let status: String = s
+            .conn
+            .query_row("SELECT status FROM asura_runs WHERE id=?1", [&run], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(status, "interrupted");
+    }
     #[tokio::test]
     async fn ask_policy_pauses_and_consumes_exact_plan_approval() {
         let (_tmp, root, s) = setup();
