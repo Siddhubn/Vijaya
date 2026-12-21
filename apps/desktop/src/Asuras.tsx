@@ -3,6 +3,7 @@ import {invoke} from '@tauri-apps/api/core';
 import AsuraAvatar,{avatarChoices} from './AsuraAvatar';
 
 type Row=Record<string,any>;
+const reportFormats=['markdown','text','json','csv','diff','python','rust','typescript','javascript','sql'];
 type Profile={brief:string;language:string;tone:string;boundaries:string;model_mode:string;variant_id:string|null;starters:string[];color:string;avatar:string};
 const blank:Profile={brief:'Assist with local tasks. Cite observed sources and ask when uncertain.',language:'English',tone:'Clear',boundaries:'Use only explicitly granted resources.',model_mode:'inherit',variant_id:null,starters:[],color:'red',avatar:'spark'};
 const templates:Record<string,string>={
@@ -122,7 +123,7 @@ export default function Asuras({models}:{models:{id:string;name:string}[]}){
     {customTools.some(t=>t.status==='approved')&&<label>Reviewed custom tools<select multiple value={taskTools} onChange={e=>setTaskTools(Array.from(e.target.selectedOptions,o=>o.value))}>{customTools.filter(t=>t.status==='approved').map(t=><option key={t.id} value={t.id}>{t.name} · v{t.revision}</option>)}</select></label>}
     <label>Input artifacts<select multiple value={taskArtifacts} onChange={e=>setTaskArtifacts(Array.from(e.target.selectedOptions,o=>o.value))}>{availableArtifacts.map(a=><option key={a.id} value={a.id}>{a.title} · {a.id}</option>)}</select></label>
     <label>Acceptance criteria (optional JSON)<textarea placeholder='{"required_text":["Summary"],"required_tools":["fs.read_text"]}' value={criteria} onChange={e=>setCriteria(e.target.value)}/></label>
-    <label>Report format<select value={format} onChange={e=>setFormat(e.target.value)}>{['markdown','json','csv','diff'].map(f=><option key={f}>{f}</option>)}</select></label>
+    <label>Report format<select value={format} onChange={e=>setFormat(e.target.value)}>{reportFormats.map(f=><option key={f}>{f}</option>)}</select></label>
     <label>Approved skill<select value={skillId} onChange={e=>setSkillId(e.target.value)}><option value="">None</option>{skills.filter(s=>s.status==='approved').map(s=><option key={s.id} value={s.id}>{s.name} v{s.revision}</option>)}</select></label>
     <label>Delegates<select multiple value={delegates} onChange={e=>setDelegates(Array.from(e.target.selectedOptions,o=>o.value))}>{agents.filter(a=>a.id!==selected&&a.status==='active').map(a=><option key={a.id} value={a.id}>{a.name}</option>)}</select></label>
     {status.network&&<label>Approved HTTPS URLs, one per line<textarea value={urls} onChange={e=>setUrls(e.target.value)}/></label>}
@@ -231,7 +232,7 @@ export default function Asuras({models}:{models:{id:string;name:string}[]}){
    {kind==='cron'&&<><label>Cron expression<input value={schedule} onChange={e=>setSchedule(e.target.value)}/></label><label>IANA time zone<input value={zone} onChange={e=>setZone(e.target.value)}/></label></>}
    <label>Pinned skill<select value={routineSkill} onChange={e=>setRoutineSkill(e.target.value)}><option value="">None</option>{skills.filter(s=>s.status==='approved').map(s=><option key={s.id} value={s.id}>{s.name} v{s.revision}</option>)}</select></label>
    <label>Daily run limit<input type="number" min={1} max={100} value={routineLimit} onChange={e=>setRoutineLimit(Number(e.target.value))}/></label>
-   <label>Output format<select value={routineFormat} onChange={e=>setRoutineFormat(e.target.value)}>{['markdown','json','csv','diff'].map(f=><option key={f}>{f}</option>)}</select></label>
+   <label>Output format<select value={routineFormat} onChange={e=>setRoutineFormat(e.target.value)}>{reportFormats.map(f=><option key={f}>{f}</option>)}</select></label>
    <label>Interval in seconds<input type="number" min={30} value={seconds} onChange={e=>setSeconds(Number(e.target.value))}/></label>
    {kind==='file'&&<label>Granted directory<select value={routineResource} onChange={e=>setRoutineResource(e.target.value)}><option value="">Select grant</option>{resources.filter(r=>!r.revoked).map(r=><option key={r.id} value={r.id}>{r.path}</option>)}</select></label>}
    <button disabled={!selected||!itemName||!objective||(kind==='file'&&!routineResource)} onClick={()=>void guard(async()=>{await mutate(editingRoutine?'routine.update':'routine.create',{id:editingRoutine?.id,expected_revision:editingRoutine?.revision,confirm:true,agent_id:selected,name:itemName,objective,kind,interval_seconds:seconds,schedule,timezone:zone,skill_id:routineSkill||undefined,daily_limit:routineLimit,format:routineFormat,resource_id:kind==='file'?routineResource:undefined});setEditingRoutine(null);setItemName('');setObjective('')})}>{editingRoutine?'Save disabled revision':'Create disabled routine'}</button>
