@@ -1464,6 +1464,47 @@ mod tests {
             .is_err());
     }
     #[tokio::test]
+    async fn text_search_returns_scoped_lines_and_hashes() {
+        let (tmp, root, rt) = setup();
+        call(&root, &rt, "enable", json!({"enabled":true,"confirm":true})).await;
+        let a = agent(&root, &rt, "Reader").await;
+        let b = agent(&root, &rt, "Other").await;
+        let dir = tmp.path().join("files");
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("notes.txt"), "first line\nImportant finding\n").unwrap();
+        fs::write(dir.join("secret.key"), "Important secret").unwrap();
+        let rid = call(
+            &root,
+            &rt,
+            "grant",
+            json!({"agent_id":a,"path":dir,"confirm":true}),
+        )
+        .await;
+        let s = Store::open(&root).unwrap();
+        let id = rid["id"].as_str().unwrap().to_owned();
+        let args = json!({"resource_id":id,"relative":".","query":"important"});
+        let result = search_text(&s, &root, &a, &args, &[id.clone()]).unwrap();
+        assert_eq!(result["matches"].as_array().unwrap().len(), 1);
+        assert_eq!(result["matches"][0]["line"], 2);
+        assert_eq!(
+            result["matches"][0]["sha256"],
+            digest(b"first line\nImportant finding\n")
+        );
+        assert!(search_text(&s, &root, &b, &args, &[id.clone()]).is_err());
+        assert!(search_text(&s, &root, &a, &args, &[]).is_err());
+        s.conn
+            .execute("UPDATE asura_resources SET revoked=1 WHERE id=?1", [id])
+            .unwrap();
+        assert!(search_text(
+            &s,
+            &root,
+            &a,
+            &args,
+            &[args["resource_id"].as_str().unwrap().to_owned()]
+        )
+        .is_err());
+    }
+    #[tokio::test]
     async fn chat_mentions_expose_only_selected_scoped_metadata() {
         let (_tmp, root, rt) = setup();
         call(&root, &rt, "enable", json!({"enabled":true,"confirm":true})).await;

@@ -11,6 +11,7 @@ pub const NAMES: &[&str] = &[
     "git.log",
     "fs.stage_edit",
     "fs.search",
+    "fs.search_text",
     "csv.inspect",
     "math.calculate",
     "memory.propose",
@@ -73,6 +74,13 @@ pub fn plan_schema(
         );
         add(
             "fs.search",
+            object(
+                json!({"resource_id":rid,"relative":string,"query":string}),
+                &["resource_id", "relative", "query"],
+            ),
+        );
+        add(
+            "fs.search_text",
             object(
                 json!({"resource_id":rid,"relative":string,"query":string}),
                 &["resource_id", "relative", "query"],
@@ -207,6 +215,15 @@ pub fn manifest() -> Value {
         ),
         (
             "fs.search",
+            &["resource_id", "relative", "query"][..],
+            "read",
+            "granted_directory",
+            "safe",
+            30,
+            false,
+        ),
+        (
+            "fs.search_text",
             &["resource_id", "relative", "query"][..],
             "read",
             "granted_directory",
