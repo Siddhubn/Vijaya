@@ -2,7 +2,7 @@
 
 Asuras are local agents with separate profiles, conversations and reviewed memory. They share Vijaya's installed model runtime. This branch is a **2.0 alpha**. The [implementation ledger](IMPLEMENTATION_STATUS.md) records remaining work and verification limits.
 
-The original [Asuras context pack](context-pack/README.md) is preserved here. Its [PRD](context-pack/asuras/00_ASURAS_V2_PRD.md) defines P0 for 2.0, P1 for 2.1 and conditional P2 for 2.2 and later. Original baseline files are preserved without edits.
+The [Asuras context pack](context-pack/README.md) is included here. Its [PRD](context-pack/asuras/00_ASURAS_V2_PRD.md) defines P0 for 2.0, P1 for 2.1 and conditional P2 for 2.2 and later. The original V1 baseline is preserved. The V2 status tracker records implementation progress.
 
 ## Start
 
@@ -46,7 +46,9 @@ To record a probe, pin a model and run an Asuras task. Use `model.resolve` with 
 
 The Tools view creates immutable revisions of declarative aliases for `fs.read_text`, `fs.stat`, `fs.checksum` and `math.calculate`. Each revision requires a synthetic fixture test and explicit approval. These tools reuse the built-in argument schemas and permission checks. They cannot run code or grant access to additional resources.
 
-For CLI and API use, call `custom-tool.create` with `agent_id`, `name`, `base_tool`, `description` and a fixture such as `{"args":{"text":"hello"},"expected":5}` for `fs.stat`. Call `custom-tool.test`, then `custom-tool.approve` with `agent_id`, `id` and `confirm:true`. Supply approved IDs in a task's `custom_tools` array. `custom-tool.revoke` blocks subsequent use, including pending runs. `custom-tool.list` lists revisions for an agent. MCP and executable plugins remain unavailable.
+For CLI and API use, call `custom-tool.create` with `agent_id`, `name`, `base_tool`, `description` and a fixture such as `{"args":{"text":"hello"},"expected":5}` for `fs.stat`. Call `custom-tool.test`, then `custom-tool.approve` with `agent_id`, `id` and `confirm:true`. Supply approved IDs in a task's `custom_tools` array. `custom-tool.revoke` blocks subsequent use, including pending runs. `custom-tool.list` lists revisions for an agent.
+
+The Tools view also supports reviewed local Python MCP servers on Linux with working bubblewrap isolation. Review the script, inspect its descriptors, test a draft against an expected JSON result, then approve it. Script and descriptor checksums are checked again at execution. Remote MCP servers and unrestricted executable plugins remain unavailable.
 
 ## Support diagnostics and retention
 
@@ -56,7 +58,7 @@ To remove old telemetry, use `diagnostics.prune.preview` with a `before` RFC 333
 
 ## Reports, memory and procedures
 
-Task reports support `markdown`, `json`, `csv` and `diff`. Select a format in Desk or use `--format` in the CLI. Structured reports are validated before storage, and artifact previews include the checksum and observed sources. CSV reports reject formula-like cells. Export requires a separate approval.
+Task reports support `markdown`, `json`, `csv`, `diff`, `text`, `python`, `rust`, `typescript`, `javascript` and `sql`. Select a format in Desk or use `--format` in the CLI. Structured reports are validated before storage, and artifact previews include the checksum and observed sources. CSV reports reject formula-like cells. Source code is stored as text and is never executed by export. Export requires a separate approval.
 
 Private memory remains scoped to its owner. Shared facts require a separate grant for each agent. Both support optional expiry. The Memory view can export or reset private memory. For the CLI and API, use the following operations with a JSON payload.
 
@@ -78,6 +80,8 @@ Use Settings → Prepare for removal to stop local work and close the desktop af
 - Online research fetches only exact approved public HTTPS URLs, without redirects or proxies. It sends the URL to that site. Strict offline is the default. No remote model inference is provided.
 - Memory suggestions require review. Skills are untrusted text and cannot expand permissions. Routine triggers are deduplicated and run only while the authorized application and drive are available.
 - Stop all cancels work and disables background processing. Inspect interrupted or uncertain effects before retrying. Keep a backup before migrating a valuable workspace.
+- The system tray offers Show Vijaya and Stop Asuras and routines where supported. Enable native notifications in Inbox if desired. Quiet hours suppress notifications while retaining inbox entries. Desktop notifications use generic text and require a working OS notification service.
+- Full backups include portable Asuras workspaces and local MCP scripts. Restoring revokes host grants and approvals, disables routines and network access, and interrupts active runs for review.
 
 ## API
 
@@ -111,4 +115,4 @@ Run the opt-in evaluation with an installed local model and runtime. It creates 
 ./Vijaya asuras call benchmark.run --data '{"confirm":true}'
 ```
 
-An optional `model` field selects an installed variant ID. The JSON result identifies the model checksum, host, runtime configuration, per-case outcome and timing. Six normal cases and the injection case use real local inference. The remaining cases exercise deterministic services, policy checks and simulated faults. Review failures and physical-host evidence separately. The benchmark result alone does not certify a stable release.
+An optional `model` field selects an installed variant ID. The JSON result identifies the model checksum, host, runtime configuration, per-case outcome and timing. Ten normal cases and the injection case use local inference for reporting. The remaining cases exercise deterministic services, policy checks and simulated faults. Review failures and physical-host evidence separately. The benchmark result alone does not certify a stable release.
