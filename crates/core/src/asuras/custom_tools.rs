@@ -8,6 +8,7 @@ pub(super) struct Definition {
     pub id: String,
     pub base: String,
     pub description: String,
+    pub mcp_schema: Option<Value>,
 }
 
 pub(super) fn selected(s: &Store, agent: &str, ids: &[String]) -> Result<Vec<Definition>> {
@@ -15,12 +16,16 @@ pub(super) fn selected(s: &Store, agent: &str, ids: &[String]) -> Result<Vec<Def
     let mut seen = std::collections::HashSet::new();
     ids.iter().map(|id| {
         ensure!(seen.insert(id), "Duplicate custom tool");
-        let (base, description, status): (String, String, String) = s.conn.query_row(
-            "SELECT base_tool,description,status FROM asura_custom_tools WHERE id=?1 AND agent_id=?2",
-            params![id, agent], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        let (base, description, status, raw): (String, String, String, String) = s.conn.query_row(
+            "SELECT base_tool,description,status,fixture_json FROM asura_custom_tools WHERE id=?1 AND agent_id=?2",
+            params![id, agent], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
         ).context("Custom tool does not belong to this agent")?;
-        ensure!(status == "approved" && BASES.contains(&base.as_str()), "Custom tool is not approved");
-        Ok(Definition { id: id.clone(), base, description })
+        ensure!(status == "approved" && (BASES.contains(&base.as_str()) || (base=="mcp.call" && id.starts_with("mcp."))), "Custom tool is not approved");
+        let mcp_schema=if base=="mcp.call" {
+            let data:Value=serde_json::from_str(&raw)?;
+            Some(mcp::schema_for(&data["descriptor"])?)
+        } else {None};
+        Ok(Definition { id: id.clone(), base, description, mcp_schema })
     }).collect()
 }
 
@@ -37,6 +42,14 @@ pub(super) fn schema(mut schema: Value, definitions: &[Definition]) -> Value {
     if let Some(variants) = variants {
         let builtins = variants.clone();
         for definition in definitions {
+            if let Some(args) = &definition.mcp_schema {
+                let string = json!({"type":"string","maxLength":512});
+                variants.push(json!({"type":"object","properties":{
+                    "key":string,"tool":{"type":"string","enum":[definition.id]},
+                    "args":args,"depends_on":{"type":"array","items":string,"maxItems":8}},
+                    "required":["key","tool","args","depends_on"],"additionalProperties":false}));
+                continue;
+            }
             if let Some(mut variant) = builtins
                 .iter()
                 .find(|v| v["properties"]["tool"]["enum"][0] == definition.base)
@@ -55,6 +68,10 @@ pub(super) fn normalize(plan: &mut Plan, definitions: &[Definition]) -> Vec<Valu
     for step in &mut plan.steps {
         if let Some(d) = definitions.iter().find(|d| d.id == step.tool) {
             used.push(json!({"step":step.key,"custom_tool":d.id,"base_tool":d.base}));
+            if d.mcp_schema.is_some() {
+                let args = step.args.clone();
+                step.args = json!({"tool_id":d.id,"arguments":args});
+            }
             step.tool = d.base.clone();
         }
     }

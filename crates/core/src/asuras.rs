@@ -25,6 +25,7 @@ mod diagnostics;
 mod effects;
 mod engine;
 mod evaluation;
+mod mcp;
 mod workspace;
 use effects::*;
 pub use engine::execute;
@@ -894,6 +895,12 @@ fn delete_agent(s: &Store, root: &PortableRoot, v: &Value) -> Result<Value> {
 }
 
 pub async fn dispatch(root: &PortableRoot, rt: &Runtime, op: &str, v: Value) -> Result<Value> {
+    if op.starts_with("mcp.") {
+        let s = Store::open(root)?;
+        require(&s)?;
+        drop(s);
+        return mcp::dispatch(root, &v, op).await;
+    }
     if op == "doctor" || op == "diagnostics.export" {
         return diagnostics::doctor(root, rt).await;
     }

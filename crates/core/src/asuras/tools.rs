@@ -12,6 +12,7 @@ pub const NAMES: &[&str] = &[
     "fs.stage_edit",
     "fs.search",
     "fs.search_text",
+    "mcp.call",
     "csv.inspect",
     "math.calculate",
     "memory.propose",
@@ -229,6 +230,15 @@ pub fn manifest() -> Value {
             "granted_directory",
             "safe",
             30,
+            false,
+        ),
+        (
+            "mcp.call",
+            &["tool_id", "arguments"][..],
+            "isolated_compute",
+            "selected_mcp_tool",
+            "manual",
+            25,
             false,
         ),
         (
