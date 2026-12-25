@@ -149,7 +149,7 @@ export default function Asuras({models}:{models:{id:string;name:string}[]}){
    </section>
   </>}
   {tab==='Connections'&&<AsuraConnections/>}
-  {tab==='Pages'&&<AsuraPages agent={selected}/>}
+  {tab==='Pages'&&<AsuraPages key={selected} agent={selected}/>}
   {tab==='Runs'&&<section><h3>Task runs</h3><button className="danger" onClick={()=>{if(confirm('Stop all Asura work and disable routines?'))void guard(()=>mutate('stop-all',{confirm:true}))}}>Stop all</button>
    {items.map(r=><div className="item" key={r.id}><div><strong>{r.objective}</strong><small>{r.status} · {r.id}</small></div><div className="actions">
     <button onClick={()=>void guard(async()=>setDetail(await api('run',{id:r.id})))}>Inspect</button>
