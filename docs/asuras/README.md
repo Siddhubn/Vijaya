@@ -120,7 +120,7 @@ An optional `model` field selects an installed variant ID. The JSON result ident
 
 ## Pages, templates and connections
 
-Use Pages to create agent-private documents with immutable revisions, comments, artifact refresh and Markdown copying. Edit the validated block data in the desktop. Pages can contain headings, paragraphs, code, checklists, tables, charts and status entries.
+Use Pages to create agent-private documents with immutable revisions, comments, artifact refresh and Markdown copying. Use the block editor to add, reorder and edit content. Tables have row and column controls, checklists have completion controls, and charts show positive and negative bars alongside their exact values. Download a selected page revision as DOCX. Charts export as data tables, and comments remain in the local workspace. Pages can contain headings, paragraphs, code, checklists, tables, charts and status entries.
 
 Use Templates to export an agent profile and selected approved procedures as a portable JSON package. Import creates a new agent and draft procedures for review. Packages include checksums and license metadata. Checksums establish integrity, not publisher identity. Credentials, conversations, memory, grants and routines are excluded.
 

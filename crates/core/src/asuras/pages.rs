@@ -140,6 +140,105 @@ fn markdown(title: &str, blocks: &Value) -> Result<String> {
     }
     Ok(out)
 }
+
+// Generate a minimal OOXML package with no external relationships or executable content.
+fn docx(title: &str, blocks: &Value) -> Result<Vec<u8>> {
+    use std::io::{Cursor, Write};
+    validate(blocks)?;
+    fn xml(text: &str) -> String {
+        text.chars()
+            .filter(|c| {
+                *c == '\t'
+                    || *c == '\n'
+                    || *c == '\r'
+                    || (*c >= ' ' && *c != '\u{fffe}' && *c != '\u{ffff}')
+            })
+            .collect::<String>()
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    }
+    fn paragraph(text: &str, bold: bool) -> String {
+        let runs = text
+            .replace("\r\n", "\n")
+            .replace('\r', "\n")
+            .split('\n')
+            .map(|line| {
+                format!(
+                    "<w:r>{}<w:t xml:space=\"preserve\">{}</w:t></w:r>",
+                    if bold { "<w:rPr><w:b/></w:rPr>" } else { "" },
+                    xml(line)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("<w:r><w:br/></w:r>");
+        format!("<w:p>{runs}</w:p>")
+    }
+    fn table(rows: Vec<Vec<String>>) -> String {
+        let columns = rows.first().map_or(1, Vec::len);
+        let mut out=format!("<w:tbl><w:tblPr><w:tblW w:w=\"0\" w:type=\"auto\"/></w:tblPr><w:tblGrid>{}</w:tblGrid>",
+            "<w:gridCol w:w=\"2400\"/>".repeat(columns));
+        for (i, row) in rows.into_iter().enumerate() {
+            out.push_str("<w:tr>");
+            for cell in row {
+                out.push_str(&format!("<w:tc>{}</w:tc>", paragraph(&cell, i == 0)));
+            }
+            out.push_str("</w:tr>");
+        }
+        out.push_str("</w:tbl>");
+        out
+    }
+    let mut body = paragraph(title, true);
+    for block in serde_json::from_value::<Vec<Block>>(blocks.clone())? {
+        body.push_str(&match block {
+            Block::Heading { text } => paragraph(&text, true),
+            Block::Paragraph { text } | Block::Status { text } | Block::Code { text } => {
+                paragraph(&text, false)
+            }
+            Block::Checklist { items } => items
+                .into_iter()
+                .map(|i| {
+                    paragraph(
+                        &format!("{} {}", if i.done { "☑" } else { "☐" }, i.text),
+                        false,
+                    )
+                })
+                .collect::<String>(),
+            Block::Table { headers, rows } => table(std::iter::once(headers).chain(rows).collect()),
+            Block::Chart { points } => table(
+                std::iter::once(vec!["Label".into(), "Value".into()])
+                    .chain(
+                        points
+                            .into_iter()
+                            .map(|p| vec![p.label, p.value.to_string()]),
+                    )
+                    .collect(),
+            ),
+        });
+    }
+    let document=format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body>{body}<w:sectPr/></w:body></w:document>");
+    let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, text) in [
+        (
+            "[Content_Types].xml",
+            r#"<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#,
+        ),
+        (
+            "_rels/.rels",
+            r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#,
+        ),
+        ("word/document.xml", document.as_str()),
+    ] {
+        archive.start_file(
+            name,
+            zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated),
+        )?;
+        archive.write_all(text.as_bytes())?;
+    }
+    Ok(archive.finish()?.into_inner())
+}
+
 fn head(s: &Store, agent: &str, page: &str) -> Result<i64> {
     s.conn
         .query_row(
@@ -217,7 +316,18 @@ pub(super) fn dispatch(s: &Store, root: &PortableRoot, v: &Value, op: &str) -> R
         "page.comments" => rows(s,"SELECT id,revision,body,created_at FROM asura_page_comments WHERE page_id=?1 ORDER BY created_at",&[&page]),
         "page.export" => {
             let r=revision(s,page,v["revision"].as_i64().unwrap_or(current))?;
-            Ok(json!({"markdown":markdown(r["title"].as_str().unwrap_or(""),&r["blocks"])?}))
+            match v["format"].as_str().unwrap_or("markdown") {
+                "markdown" => Ok(json!({"markdown":markdown(r["title"].as_str().unwrap_or(""),&r["blocks"])?})),
+                "docx" => {
+                    use base64::Engine;
+                    let bytes=docx(r["title"].as_str().unwrap_or(""),&r["blocks"])?;
+                    Ok(json!({"base64":base64::engine::general_purpose::STANDARD.encode(&bytes),
+                        "mime":"application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                        "filename":format!("vijaya-page-{page}-r{}.docx",r["revision"]),
+                        "sha256":format!("{:x}",Sha256::digest(&bytes))}))
+                }
+                _ => bail!("Unsupported page export format"),
+            }
         }
         "page.compare" => {
             let a=revision(s,page,v["from"].as_i64().context("Missing from revision")?)?;
@@ -256,5 +366,58 @@ pub(super) fn dispatch(s: &Store, root: &PortableRoot, v: &Value, op: &str) -> R
             revision(s,page,current+1)
         }
         _ => bail!("Unknown page operation"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn docx_preserves_blocks_and_escapes_xml() {
+        use std::io::{Cursor, Read};
+        let blocks = json!([
+            {"type":"heading","text":"Title & <text>"},
+            {"type":"paragraph","text":"Vijaya ವಿಜಯ\nsecond line"},
+            {"type":"code","text":"<script> & \u{0001}"},
+            {"type":"checklist","items":[{"text":"Ready","done":true}]},
+            {"type":"table","headers":["Header"],"rows":[["Cell"]]},
+            {"type":"chart","points":[{"label":"Loss","value":-2.5}]},
+            {"type":"status","text":"Draft"}
+        ]);
+        let bytes = docx("Example", &blocks).unwrap();
+        let mut zip = zip::ZipArchive::new(Cursor::new(&bytes)).unwrap();
+        for i in 0..zip.len() {
+            let mut xml = String::new();
+            zip.by_index(i).unwrap().read_to_string(&mut xml).unwrap();
+            let mut reader = quick_xml::Reader::from_str(&xml);
+            loop {
+                match reader.read_event().unwrap() {
+                    quick_xml::events::Event::Eof => break,
+                    _ => {}
+                }
+            }
+            assert!(!xml.contains("<script>"));
+        }
+        let mut xml = String::new();
+        zip.by_name("word/document.xml")
+            .unwrap()
+            .read_to_string(&mut xml)
+            .unwrap();
+        for expected in [
+            "Title &amp; &lt;text&gt;",
+            "ವಿಜಯ",
+            "<w:br/>",
+            "☑ Ready",
+            "Cell",
+            "-2.5",
+            "Draft",
+        ] {
+            assert!(xml.contains(expected), "{expected}");
+        }
+        assert!(!xml.contains('\u{0001}'));
+        // Optional fixture output supports independent office-reader validation.
+        if let Ok(path) = std::env::var("VIJAYA_DOCX_TEST_OUTPUT") {
+            std::fs::write(path, bytes).unwrap();
+        }
     }
 }

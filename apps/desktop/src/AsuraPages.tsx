@@ -1,4 +1,5 @@
 import React,{useEffect,useState} from 'react';
+import PageEditor,{PageChart} from './PageEditor';
 import {invoke} from '@tauri-apps/api/core';
 
 type Row=Record<string,any>;
@@ -14,7 +15,7 @@ function Blocks({blocks}:{blocks:Row[]}) {
    case 'code':return <pre key={i}>{b.text}</pre>;
    case 'checklist':return <ul key={i}>{b.items?.map((x:Row,j:number)=><li key={j}>{x.done?'☑':'☐'} {x.text}</li>)}</ul>;
    case 'table':return <table key={i}><thead><tr>{b.headers?.map((x:string,j:number)=><th key={j}>{x}</th>)}</tr></thead><tbody>{b.rows?.map((r:string[],j:number)=><tr key={j}>{r.map((x,k)=><td key={k}>{x}</td>)}</tr>)}</tbody></table>;
-   case 'chart':return <ul key={i} aria-label="Chart data">{b.points?.map((p:Row,j:number)=><li key={j}>{p.label} · {p.value}</li>)}</ul>;
+   case 'chart':return <PageChart key={i} points={b.points}/>;
    default:return null;
   }
  })}</>;
@@ -34,7 +35,7 @@ export default function AsuraPages({agent}:{agent:string}){
  useEffect(()=>{setPage(null);setTitle('');setArtifact('');setEdit(false);setBlocks(JSON.stringify(initial,null,2));if(agent)void guard(list)},[agent]);
  if(!agent)return <p>Select an active agent to view its Pages.</p>;
  return <section><h3>Local Pages</h3>
-  <p>Pages are private to this agent. Edit declarative blocks as JSON. Content is rendered as text.</p>
+  <p>Pages are private to this agent. Create and arrange text, checklists, tables and charts.</p>
   {error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
   <label>New page title<input value={title} onChange={e=>setTitle(e.target.value)}/></label>
   <label>Optional owned artifact ID<input value={artifact} onChange={e=>setArtifact(e.target.value)}/></label>
@@ -44,9 +45,16 @@ export default function AsuraPages({agent}:{agent:string}){
    {page.source?.artifact_id&&<p>Source artifact {page.source.artifact_id} · {page.source.sha256}</p>}
    <div className="actions"><button onClick={()=>setEdit(!edit)}>{edit?'Cancel edit':'Edit page'}</button>
     <button onClick={()=>void guard(async()=>{const x=await api('export',{id:page.id});await navigator.clipboard.writeText(x.markdown);setNotice('Markdown copied.')})}>Copy Markdown</button>
+    <button disabled={busy} onClick={()=>void guard(async()=>{
+     const x=await api('export',{id:page.id,revision:page.revision,format:'docx'});
+     const bytes=Uint8Array.from(atob(x.base64),(c)=>c.charCodeAt(0));
+     const url=URL.createObjectURL(new Blob([bytes],{type:x.mime}));
+     const link=document.createElement('a');link.href=url;link.download=x.filename;document.body.appendChild(link);link.click();link.remove();
+     setTimeout(()=>URL.revokeObjectURL(url),30000);setNotice('DOCX download requested.');
+    })}>Download DOCX</button>
     <button disabled={!artifact.trim()} onClick={()=>{if(confirm('Replace page content from this owned artifact?'))void guard(async()=>{await api('refresh',{id:page.id,expected_revision:page.revision,artifact_id:artifact.trim(),confirm:true});await list();await open(page.id);setNotice('Page refreshed.')})}}>Refresh from artifact ID</button></div>
    {edit&&<><label>Title<input value={title} onChange={e=>setTitle(e.target.value)}/></label>
-    <label>Blocks JSON<textarea rows={12} value={blocks} onChange={e=>setBlocks(e.target.value)}/></label>
+    <PageEditor blocks={JSON.parse(blocks)} onChange={value=>setBlocks(JSON.stringify(value))}/>
     <p>Types include heading, paragraph, code, checklist, table, chart and status.</p>
     <button disabled={busy} onClick={()=>{if(confirm('Save a new immutable revision?'))void guard(async()=>{await api('revise',{id:page.id,title,blocks:JSON.parse(blocks),expected_revision:page.revision,confirm:true});await list();await open(page.id);setNotice('Revision saved.')})}}>Save revision</button></>}
    <h4>Revisions</h4>{history.map(h=><div className="item" key={h.revision}><span>Revision {h.revision} · {h.created_at}</span><div className="actions">

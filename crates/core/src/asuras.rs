@@ -2075,6 +2075,44 @@ mod tests {
         assert_eq!(restored["revision"], 3);
         let exported = call(&root, &rt, "page.export", json!({"agent_id":a,"id":pid})).await;
         assert!(exported["markdown"].as_str().unwrap().contains("Review"));
+        use base64::Engine;
+        use std::io::{Cursor, Read};
+        let exported = call(
+            &root,
+            &rt,
+            "page.export",
+            json!({"agent_id":a,"id":pid,"revision":1,"format":"docx"}),
+        )
+        .await;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(exported["base64"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(exported["sha256"], format!("{:x}", Sha256::digest(&bytes)));
+        let mut zip = zip::ZipArchive::new(Cursor::new(&bytes)).unwrap();
+        assert_eq!(zip.len(), 3);
+        let mut document = String::new();
+        zip.by_name("word/document.xml")
+            .unwrap()
+            .read_to_string(&mut document)
+            .unwrap();
+        assert!(document.contains("<w:tbl>") && document.contains("Review"));
+        assert!(!document.contains("Completed"));
+        assert!(dispatch(
+            &root,
+            &rt,
+            "page.export",
+            json!({"agent_id":b,"id":pid,"format":"docx"})
+        )
+        .await
+        .is_err());
+        assert!(dispatch(
+            &root,
+            &rt,
+            "page.export",
+            json!({"agent_id":a,"id":pid,"format":"exe"})
+        )
+        .await
+        .is_err());
     }
     #[tokio::test]
     async fn skill_packages_preserve_license_and_require_review() {
