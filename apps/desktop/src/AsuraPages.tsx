@@ -24,15 +24,16 @@ export default function AsuraPages({agent}:{agent:string}){
  const [pages,setPages]=useState<Row[]>([]),[page,setPage]=useState<Row|null>(null);
  const [title,setTitle]=useState(''),[artifact,setArtifact]=useState(''),[blocks,setBlocks]=useState(JSON.stringify(initial,null,2));
  const [edit,setEdit]=useState(false),[history,setHistory]=useState<Row[]>([]),[comments,setComments]=useState<Row[]>([]);
+ const [routines,setRoutines]=useState<Row[]>([]),[routine,setRoutine]=useState('');
  const [comment,setComment]=useState(''),[diff,setDiff]=useState(''),[error,setError]=useState(''),[notice,setNotice]=useState(''),[busy,setBusy]=useState(false);
  const api=(op:string,p:Row={})=>call('page.'+op,{agent_id:agent,...p});
  async function guard(fn:()=>Promise<void>){setBusy(true);setError('');setNotice('');try{await fn()}catch(e){setError(String(e))}finally{setBusy(false)}}
  async function list(){setPages(await api('list'))}
  async function open(id:string){
   const p=await api('get',{id});setPage(p);setTitle(p.title);setBlocks(JSON.stringify(p.blocks,null,2));setEdit(false);setDiff('');
-  setHistory(await api('history',{id}));setComments(await api('comments',{id}));
+  setHistory(await api('history',{id}));setComments(await api('comments',{id}));setRoutine((await api('routine',{id})).routine_id||'');
  }
- useEffect(()=>{setPage(null);setTitle('');setArtifact('');setEdit(false);setBlocks(JSON.stringify(initial,null,2));if(agent)void guard(list)},[agent]);
+ useEffect(()=>{setPage(null);setTitle('');setArtifact('');setEdit(false);setBlocks(JSON.stringify(initial,null,2));if(agent)void guard(async()=>{await list();setRoutines(await call('routine.list',{agent_id:agent}))})},[agent]);
  if(!agent)return <p>Select an active agent to view its Pages.</p>;
  return <section><h3>Local Pages</h3>
   <p>Pages are private to this agent. Create and arrange text, checklists, tables and charts.</p>
@@ -57,6 +58,9 @@ export default function AsuraPages({agent}:{agent:string}){
     <PageEditor blocks={JSON.parse(blocks)} onChange={value=>setBlocks(JSON.stringify(value))}/>
     <p>Types include heading, paragraph, code, checklist, table, chart and status.</p>
     <button disabled={busy} onClick={()=>{if(confirm('Save a new immutable revision?'))void guard(async()=>{await api('revise',{id:page.id,title,blocks:JSON.parse(blocks),expected_revision:page.revision,confirm:true});await list();await open(page.id);setNotice('Revision saved.')})}}>Save revision</button></>}
+   <h4>Routine refresh</h4><p>A successful linked routine creates a new Page revision from its report. It keeps the current title and records the artifact checksum.</p>
+   <label>Linked routine<select value={routine} onChange={e=>setRoutine(e.target.value)}><option value="">No routine</option>{routines.map(r=><option key={r.id} value={r.id}>{r.name}</option>)}</select></label>
+   <button disabled={busy} onClick={()=>{if(confirm('Save the routine link for this Page?'))void guard(async()=>{await api('routine',{id:page.id,expected_revision:page.revision,routine_id:routine||null,confirm:true});setNotice('Routine link saved.')})}}>Save routine link</button>
    <h4>Revisions</h4>{history.map(h=><div className="item" key={h.revision}><span>Revision {h.revision} · {h.created_at}</span><div className="actions">
     <button onClick={()=>void guard(async()=>{const d=await api('compare',{id:page.id,from:h.revision});setDiff(d.diff)})}>Compare with current</button>
     {h.revision!==page.revision&&<button onClick={()=>{if(confirm('Restore as a new revision?'))void guard(async()=>{await api('restore',{id:page.id,revision:h.revision,expected_revision:page.revision,confirm:true});await list();await open(page.id)})}}>Restore</button>}</div></div>)}

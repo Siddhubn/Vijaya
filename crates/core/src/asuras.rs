@@ -2115,6 +2115,68 @@ mod tests {
         .is_err());
     }
     #[tokio::test]
+    async fn routine_refreshes_only_linked_owned_pages() {
+        let (_tmp, root, rt) = setup();
+        call(&root, &rt, "enable", json!({"enabled":true,"confirm":true})).await;
+        let owner = agent(&root, &rt, "Owner").await;
+        let other = agent(&root, &rt, "Other").await;
+        let page = call(
+            &root,
+            &rt,
+            "page.create",
+            json!({"agent_id":owner,"title":"Living report","confirm":true}),
+        )
+        .await;
+        let other_page = call(
+            &root,
+            &rt,
+            "page.create",
+            json!({"agent_id":other,"title":"Other","confirm":true}),
+        )
+        .await;
+        let routine=call(&root,&rt,"routine.create",json!({"agent_id":owner,"name":"Daily report","objective":"Summarize","kind":"interval","interval_seconds":60})).await;
+        let rid = routine["id"].as_str().unwrap();
+        let pid = page["id"].as_str().unwrap();
+        assert!(dispatch(&root,&rt,"page.routine",json!({"agent_id":other,"id":other_page["id"],"routine_id":rid,"expected_revision":1,"confirm":true})).await.is_err());
+        call(&root,&rt,"page.routine",json!({"agent_id":owner,"id":pid,"routine_id":rid,"expected_revision":1,"confirm":true})).await;
+        let job = call(&root, &rt, "routine.run", json!({"id":rid,"confirm":true})).await;
+        let run = job["run_id"].as_str().unwrap();
+        let store = Store::open(&root).unwrap();
+        let artifact = artifact_with_format(
+            &store,
+            &root,
+            run,
+            &owner,
+            "Today: complete",
+            "markdown",
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            pages::refresh_routine(&store, &root, run, artifact["id"].as_str().unwrap()).unwrap(),
+            1
+        );
+        let updated = call(&root, &rt, "page.get", json!({"agent_id":owner,"id":pid})).await;
+        assert_eq!(updated["revision"], 2);
+        assert_eq!(updated["title"], "Living report");
+        assert_eq!(updated["source"]["sha256"], artifact["sha256"]);
+        assert_eq!(
+            call(
+                &root,
+                &rt,
+                "page.get",
+                json!({"agent_id":other,"id":other_page["id"]})
+            )
+            .await["revision"],
+            1
+        );
+        call(&root,&rt,"page.routine",json!({"agent_id":owner,"id":pid,"routine_id":null,"expected_revision":2,"confirm":true})).await;
+        assert_eq!(
+            pages::refresh_routine(&store, &root, run, artifact["id"].as_str().unwrap()).unwrap(),
+            0
+        );
+    }
+    #[tokio::test]
     async fn skill_packages_preserve_license_and_require_review() {
         let (_tmp, root, rt) = setup();
         call(&root, &rt, "enable", json!({"enabled":true,"confirm":true})).await;
@@ -3152,7 +3214,7 @@ mod migration_and_policy_tests {
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 15);
+        assert_eq!(version, 16);
         let backups: Vec<_> = fs::read_dir(root.path.join("backups")).unwrap().collect();
         assert_eq!(backups.len(), 1);
         let backup = rusqlite::Connection::open(backups[0].as_ref().unwrap().path()).unwrap();

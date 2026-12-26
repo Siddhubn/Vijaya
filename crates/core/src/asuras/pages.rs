@@ -311,6 +311,29 @@ pub(super) fn dispatch(s: &Store, root: &PortableRoot, v: &Value, op: &str) -> R
     let page = field(v, "id", 100)?;
     let current = head(s, agent, page)?;
     match op {
+        "page.routine" => {
+            if v.get("routine_id").is_none() {
+                let routine:Option<String>=s.conn.query_row(
+                    "SELECT routine_id FROM asura_page_routines WHERE page_id=?1",
+                    [page],|r|r.get(0)).optional()?;
+                return Ok(json!({"routine_id":routine}));
+            }
+            ensure!(v["confirm"]==true && v["expected_revision"].as_i64()==Some(current),
+                "Review the current Page before changing its routine");
+            if v["routine_id"].is_null() {
+                s.conn.execute("DELETE FROM asura_page_routines WHERE page_id=?1",[page])?;
+                return Ok(json!({"routine_id":null}));
+            }
+            let routine=field(v,"routine_id",100)?;
+            let owner:String=s.conn.query_row(
+                "SELECT agent_id FROM asura_routines WHERE id=?1 AND deleted_at IS NULL",
+                [routine],|r|r.get(0)).context("Routine not found")?;
+            ensure!(owner==agent,"Routine belongs to another agent");
+            s.conn.execute("INSERT INTO asura_page_routines(page_id,routine_id,created_at) VALUES (?1,?2,?3) ON CONFLICT(page_id) DO UPDATE SET routine_id=excluded.routine_id,created_at=excluded.created_at",
+                params![page,routine,now()])?;
+            Ok(json!({"routine_id":routine}))
+        }
+
         "page.get" => revision(s,page,v["revision"].as_i64().unwrap_or(current)),
         "page.history" => rows(s,"SELECT revision,title,created_at FROM asura_page_revisions WHERE page_id=?1 ORDER BY revision DESC",&[&page]),
         "page.comments" => rows(s,"SELECT id,revision,body,created_at FROM asura_page_comments WHERE page_id=?1 ORDER BY created_at",&[&page]),
@@ -420,4 +443,55 @@ mod tests {
             std::fs::write(path, bytes).unwrap();
         }
     }
+}
+
+// A successful run refreshes only Pages explicitly linked to its routine.
+// Each generated revision records the exact artifact and source hash.
+pub(super) fn refresh_routine(
+    s: &Store,
+    root: &PortableRoot,
+    run: &str,
+    artifact: &str,
+) -> Result<usize> {
+    let mut statement=s.conn.prepare(
+        "SELECT p.id,p.agent_id,p.revision FROM asura_pages p JOIN asura_page_routines b ON b.page_id=p.id JOIN asura_triggers t ON t.routine_id=b.routine_id JOIN asura_routines r ON r.id=b.routine_id WHERE t.run_id=?1 AND p.agent_id=r.agent_id AND r.deleted_at IS NULL")?;
+    let pages = statement
+        .query_map([run], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut count = 0;
+    for (page, agent, revision) in pages {
+        let (blocks, src) = source(s, root, &agent, artifact)?;
+        let title = s.conn.query_row(
+            "SELECT title FROM asura_page_revisions WHERE page_id=?1 AND revision=?2",
+            params![page, revision],
+            |r| r.get::<_, String>(0),
+        )?;
+        let tx = s.conn.unchecked_transaction()?;
+        if tx.execute(
+            "UPDATE asura_pages SET revision=revision+1,updated_at=?1 WHERE id=?2 AND revision=?3",
+            params![now(), page, revision],
+        )? == 1
+        {
+            tx.execute(
+                "INSERT INTO asura_page_revisions VALUES (?1,?2,?3,?4,?5,?6)",
+                params![
+                    page,
+                    revision + 1,
+                    title,
+                    blocks.to_string(),
+                    src.to_string(),
+                    now()
+                ],
+            )?;
+            count += 1;
+        }
+        tx.commit()?;
+    }
+    Ok(count)
 }

@@ -1245,6 +1245,12 @@ pub(super) async fn execute_with(
             }
         }
     }
+    if let Ok(ref output) = result {
+        if let Some(artifact) = output["artifact"]["id"].as_str() {
+            let s = Store::open(root)?;
+            super::pages::refresh_routine(&s, root, run, artifact)?;
+        }
+    }
     result
 }
 // Include bounded, verbatim evidence and computed values from observed tools.

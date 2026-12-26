@@ -103,7 +103,7 @@ The PRD schedules P1 for v2.1 and conditional P2 for v2.2+. The v2.0.0 target re
 
 ## Page work products on 25 December 2026
 
-Added form-based block editing, table and checklist controls, accessible chart data, and DOCX export from an owned page revision. Exports preserve text, Unicode, line breaks, tables and checklist state. Charts export their source values as tables. No comments or external relationships are embedded. Routine-driven Page refresh and other Office formats remain pending.
+Added form-based block editing, table and checklist controls, accessible chart data, and DOCX export from an owned page revision. Exports preserve text, Unicode, line breaks, tables and checklist state. Charts export their source values as tables. No comments or external relationships are embedded. Explicit links to same-agent routines now refresh Pages after successful reports. Other Office formats remain pending.
 
 Validation passed the existing workspace suite, targeted export and ownership tests, and the desktop production build. An independent python-docx reader opened the synthetic export and verified paragraphs, Unicode, line breaks, checklist state and table cells. LibreOffice visual validation was blocked by the host's Snap capability configuration.
 
