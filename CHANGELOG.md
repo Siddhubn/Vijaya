@@ -6,6 +6,7 @@ All notable changes to Vijaya are documented here. Versions follow Semantic Vers
 
 - Add form-based Page editing, table and checklist controls and bar chart previews.
 - Export owned Page revisions as DOCX with tables, Unicode and checklist state.
+- Link an agent Page to a routine so successful reports create source-linked revisions.
 
 ## [1.9.0](https://github.com/Siddhubn/Vijaya/releases/tag/v1.9.0) — Asuras Preview
 
